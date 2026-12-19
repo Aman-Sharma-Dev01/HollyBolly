@@ -15,10 +15,9 @@ export function position(clock) {
     return clock.time + (clock.playing ? (performance.now() - clock.at) / 1000 : 0);
 }
 
-export function openRoom({ code, name, media }, onState, onError) {
+export function openRoom({ code, name, media }, onState, onError, retryCode) {
     const hosting = !code;
-    const room = code || Array.from(crypto.getRandomValues(new Uint8Array(8)),
-        byte => byte.toString(16).padStart(2, '0')).join('');
+    const room = code || String(crypto.getRandomValues(new Uint32Array(1))[0] % 10000).padStart(4, '0');
     const hostId = 'hollybolly-' + room;
     const peer = hosting ? new Peer(hostId) : new Peer();
     const members = new Map();
@@ -175,6 +174,13 @@ export function openRoom({ code, name, media }, onState, onError) {
         if (!stopped && !peer.destroyed) peer.reconnect();
     });
     peer.on('error', error => {
+        if (stopped) return;
+        if (hosting && !members.size && error.type === 'unavailable-id') {
+            stop();
+            if (retryCode) retryCode();
+            else onError('Could not reserve a room code. Please try again.');
+            return;
+        }
         if ((members.size || upstream?.open) && error.type === 'webrtc') {
             callEvents.dispatchEvent(new Event('failed'));
             return;

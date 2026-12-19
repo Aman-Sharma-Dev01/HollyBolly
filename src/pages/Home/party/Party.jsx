@@ -47,22 +47,29 @@ export default function Party() {
         const name = new FormData(e.currentTarget).get('name').trim();
         if (!name) return setError('Enter a display name.');
         const create = initial && !join.trim();
-        const room = create ? '' : join.trim().replace(/^.*\/party\//, '').split(/[?#/]/)[0].toLowerCase();
-        if (!create && !/^[a-f0-9]{16}$/.test(room)) return setError('Enter a valid room code or invite link.');
+        const value = join.trim();
+        const inviteCode = value.match(/\/party\/(\d{4})\/?(?:[?#].*)?$/)?.[1];
+        const room = create ? '' : inviteCode || value;
+        if (!create && !/^\d{4}$/.test(room)) return setError('Enter a 4-digit room code or invite link.');
         setError('');
         setConnecting(true);
-        try {
-            session.current = openRoom({ code: room, name, media: initial }, packet => {
-                if (packet.type === 'chat') {
-                    setChat(items => [...items.slice(-79), packet]);
-                } else {
-                    setConnecting(false);
-                    setState({ ...packet, at: performance.now() });
-                }
-            }, leave);
-        } catch {
-            leave('Could not start a party. Try a browser with WebRTC support.');
+        function receive(packet) {
+            if (packet.type === 'chat') {
+                setChat(items => [...items.slice(-79), packet]);
+            } else {
+                setConnecting(false);
+                setState({ ...packet, at: performance.now() });
+            }
         }
+        function connect(retries) {
+            try {
+                const retry = retries > 0 ? () => connect(retries - 1) : null;
+                session.current = openRoom({ code: room, name, media: initial }, receive, leave, retry);
+            } catch {
+                leave('Could not start a party. Try a browser with WebRTC support.');
+            }
+        }
+        connect(create ? 5 : 0);
     }
 
     const invite = state && window.location.origin + '/party/' + state.room;
@@ -97,7 +104,7 @@ export default function Party() {
                                     e.currentTarget.form.requestSubmit();
                                 }
                             }}
-                            placeholder="Room code or invite link" aria-label="Room code or invite link" />
+                            inputMode="numeric" placeholder="4-digit code or invite link" aria-label="4-digit room code or invite link" />
                         <button disabled={connecting || !join.trim()} className="primary w-full">Join party</button>
                         {!initial && <p>To host, open a movie or episode and select Watch party.</p>}
                         <p>Share the invite only with friends you trust. Direct connections can reveal your IP address to other participants.</p>
