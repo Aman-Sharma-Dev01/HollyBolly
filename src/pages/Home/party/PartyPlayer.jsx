@@ -113,13 +113,15 @@ export default function PartyPlayer({ state, canControl, dispatch, call, friend 
         {friend && ['audio', 'video'].map(kind => {
             const live = call.local[kind] === 'live';
             const pending = call.local[kind] === 'pending';
+            const retrying = call.local[kind] === 'retrying';
             const label = kind === 'audio' ? 'Mic' : 'Camera';
             return (
-                <button key={kind} aria-pressed={live} title={label + ' for ' + friend.name}
+                <button key={kind} aria-pressed={live} aria-busy={pending || retrying}
+                    title={pending || retrying ? 'Cancel ' + label : label + ' for ' + friend.name}
                     onClick={() => call.toggle(kind)}>
                     {kind === 'audio' ? (live ? <FaMicrophone /> : <FaMicrophoneSlash />)
                         : (live ? <FaVideo /> : <FaVideoSlash />)}
-                    {pending ? 'Cancel' : label + (live ? ' on' : ' off')}
+                    {retrying ? 'Retrying…' : pending ? 'Connecting…' : label + (live ? ' on' : ' off')}
                 </button>
             );
         })}
@@ -138,10 +140,10 @@ export default function PartyPlayer({ state, canControl, dispatch, call, friend 
             tools={tools} overlay={<>
                 <PartySubtitles media={media} time={time} dialog={subtitleDialog}
                     enabled={captions} setEnabled={setCaptions} />
-                {friend && (call.local.audio === 'live' || call.local.video === 'live') &&
+                {friend && (call.local.audio || call.local.video) &&
                     <span className="sharing-indicator" role="status">
-                        {call.local.audio === 'live' && <FaMicrophone aria-label="Microphone on" />}
-                        {call.local.video === 'live' && <FaVideo aria-label="Camera on" />}
+                        {call.local.audio && <FaMicrophone aria-label="Microphone active or connecting" />}
+                        {call.local.video && <FaVideo aria-label="Camera active or connecting" />}
                     </span>}
                 {friend && call.remote.video && <CallTile remote={call.remote} name={friend.name}
                     hidden={videoHidden} onHide={() => setVideoHidden(true)} />}

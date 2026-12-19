@@ -79,7 +79,9 @@ The app runs at `http://localhost:5173` by default.
 
 Deploy `dist` to a static HTTPS host with a fallback to `index.html` for invite links. Watch parties run in the browser with no application server, serverless functions or private TURN keys. When hosting from a local address, set `VITE_SITE_URL` to your public HTTPS origin or share the room code with friends who can open the public site.
 
-PeerJS Cloud connects participants for signaling. WebRTC can relay room messages and calls through [Metered Open Relay](https://www.metered.ca/tools/openrelay/) when a direct connection fails. The browser uses Web Crypto and the service's published static authentication key to generate six-hour credentials. Shared relay availability can vary. Without Web Crypto, only direct connections are available. Each participant streams the movie locally.
+PeerJS Cloud handles signaling. WebRTC uses the PeerJS default ICE servers and adds [Metered Open Relay](https://www.metered.ca/tools/openrelay/) over UDP, TCP and TLS when Web Crypto is available. The browser uses the service's published static authentication key to generate six-hour credentials. Shared relay availability can vary. Each participant streams the movie locally.
+
+If the initial connection fails before the room opens, the guest retries once with relay-only ICE. Camera and microphone sharing wait for the other browser to acknowledge each track and retry independently. Both participants should use the same deployed version. A missing relay address means the browser did not obtain a TURN candidate in time. A relay address alone does not guarantee a usable connection.
 
 ---
 

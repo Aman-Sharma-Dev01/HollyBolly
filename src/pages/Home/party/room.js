@@ -1,11 +1,13 @@
-import Peer from 'peerjs';
+import Peer, { util } from 'peerjs';
 
 export const MAX_PEOPLE = 8;
 const CONNECT_TIMEOUT = 30000;
+const FIRST_ATTEMPT = 15000;
 
 export async function getPartyServers() {
-    const servers = [{ urls: 'stun:stun.l.google.com:19302' }];
-    if (!crypto.subtle) return servers;
+    // Passing our own config replaces the PeerJS defaults, including its TURN pool.
+    const servers = [...util.defaultConfig.iceServers];
+    if (!globalThis.crypto?.subtle) return servers;
 
     try {
         // Public static-auth key from https://www.metered.ca/tools/openrelay/
@@ -29,7 +31,7 @@ export async function getPartyServers() {
             credential: btoa(String.fromCharCode(...new Uint8Array(signature))),
         });
     } catch {
-        // Keep direct connections available if the browser cannot sign TURN credentials.
+        // Keep PeerJS defaults if this browser cannot sign Open Relay credentials.
     }
     return servers;
 }
@@ -48,17 +50,16 @@ export function position(clock) {
     return clock.time + (clock.playing ? (performance.now() - clock.at) / 1000 : 0);
 }
 
-export function openRoom({ code, name, media, iceServers }, onState, onError, retryCode) {
+export function openRoom({ code, name, media, iceServers, relayOnly = false }, onState, onError, retryCode, retryRelay) {
     const hosting = !code;
     const room = code || String(crypto.getRandomValues(new Uint32Array(1))[0] % 10000).padStart(4, '0');
     const hostId = 'hollybolly-' + room;
     // PeerJS uses this configuration for both data channels and media calls.
-    const options = { config: { iceServers } };
+    const options = { config: { iceServers, iceTransportPolicy: relayOnly ? 'relay' : 'all' } };
     const peer = hosting ? new Peer(hostId, options) : new Peer(options);
     const hasRelay = iceServers.flatMap(server => server.urls).some(url => /^turns?:/.test(url));
-    const joinError = hasRelay
-        ? 'Could not reach the host. Check both connections and try again.'
-        : 'Could not reach the host directly. The watch party relay is unavailable.';
+    let relayCandidate = false;
+    let iceError;
     const members = new Map();
     const callEvents = new EventTarget();
     let upstream;
@@ -68,9 +69,22 @@ export function openRoom({ code, name, media, iceServers }, onState, onError, re
     let revision = 0;
     let locked = false;
     let clock = { time: 0, playing: false, at: performance.now() };
-    const startup = setTimeout(() => {
-        stop(upstream ? joinError : 'Connection timed out. Check your network and try again.');
-    }, CONNECT_TIMEOUT);
+    let joined = false;
+    let startup = setTimeout(() => stop('Could not connect to PeerJS signaling. Check your network and try again.'), CONNECT_TIMEOUT);
+
+    function joinFailed() {
+        if (stopped || joined) return;
+        if (upstream?.open) return stop('Connected, but the host did not send a valid room update.');
+        if (!relayOnly && hasRelay && retryRelay) {
+            stop();
+            retryRelay();
+            return;
+        }
+        const detail = iceError ? ' (ICE ' + iceError + ')' : '';
+        stop(relayCandidate
+            ? 'A relay was available but the host did not connect. Check the host network and room code.'
+            : 'No usable relay address was received' + detail + '. Try another network or TURN service.');
+    }
 
     function stop(reason) {
         if (stopped) return;
@@ -87,9 +101,10 @@ export function openRoom({ code, name, media, iceServers }, onState, onError, re
     }
 
     // A device can be switched off before WebRTC reports a closed connection.
-    function deviceOff(id, packet) {
-        if (packet?.type !== 'device-off' || !['audio', 'video'].includes(packet.kind)) return;
-        callEvents.dispatchEvent(new CustomEvent('off', { detail: { id, kind: packet.kind } }));
+    function deviceEvent(id, packet) {
+        if (!['audio', 'video'].includes(packet.kind)) return;
+        const type = packet.type === 'device-off' ? 'off' : 'received';
+        callEvents.dispatchEvent(new CustomEvent(type, { detail: { id, kind: packet.kind, callId: packet.callId } }));
     }
 
     function publish(packet) {
@@ -162,7 +177,7 @@ export function openRoom({ code, name, media, iceServers }, onState, onError, re
         });
         channel.on('data', data => {
             if (members.get(member.id) !== member) return;
-            if (data?.type === 'device-off') deviceOff(member.id, data);
+            if (data?.type === 'device-off' || data?.type === 'device-received') deviceEvent(member.id, data);
             else command(member, data);
         });
         function drop() {
@@ -185,10 +200,19 @@ export function openRoom({ code, name, media, iceServers }, onState, onError, re
             timer = setInterval(sync, 5000);
             return;
         }
+        clearTimeout(startup);
+        startup = setTimeout(joinFailed, relayOnly || !hasRelay ? CONNECT_TIMEOUT : FIRST_ATTEMPT);
         upstream = peer.connect(hostId, { reliable: true, metadata: { name } });
+        if (!upstream) return joinFailed();
+        upstream.peerConnection.addEventListener('icecandidate', event => {
+            if (event.candidate?.type === 'relay') relayCandidate = true;
+        });
+        upstream.peerConnection.addEventListener('icecandidateerror', event => {
+            if (/^turns?:/.test(event.url)) iceError = event.errorCode;
+        });
         upstream.on('data', packet => {
             if (stopped || !packet) return;
-            if (packet.type === 'device-off') return deviceOff(hostId, packet);
+            if (packet.type === 'device-off' || packet.type === 'device-received') return deviceEvent(hostId, packet);
             if (packet.type === 'removed') return stop('The host removed you from the party.');
             if (packet.type === 'full') return stop('This party is full.');
             if (packet.type === 'locked') return stop('The host has locked this party.');
@@ -202,13 +226,14 @@ export function openRoom({ code, name, media, iceServers }, onState, onError, re
                 !packet.people.every(person => typeof person?.id === 'string' &&
                     typeof person.name === 'string' && ['host', 'admin', 'viewer'].includes(person.role))) return;
             clearTimeout(startup);
+            joined = true;
             lastSeen = performance.now();
             onState(packet);
         });
-        upstream.on('close', () => stop('The host left or the connection closed.'));
-        upstream.on('error', () => stop(upstream.open ? 'Connection lost. Try joining again.' : joinError));
+        upstream.on('close', () => joined ? stop('The host left or the connection closed.') : joinFailed());
+        upstream.on('error', () => joined ? stop('Connection lost. Try joining again.') : joinFailed());
         timer = setInterval(() => {
-            if (performance.now() - lastSeen > 30000) stop('No response from the host. Try joining again.');
+            if (joined && performance.now() - lastSeen > 30000) stop('No response from the host. Try joining again.');
         }, 5000);
     });
     peer.on('disconnected', () => {
@@ -222,10 +247,9 @@ export function openRoom({ code, name, media, iceServers }, onState, onError, re
             else onError('Could not reserve a room code. Please try again.');
             return;
         }
-        if ((members.size || upstream?.open) && error.type === 'webrtc') {
-            callEvents.dispatchEvent(new Event('failed'));
-            return;
-        }
+        if (!hosting && upstream && !joined && error.type === 'webrtc') return joinFailed();
+        // A single failed offer must not tear down other members' working calls.
+        if (joined && ['peer-unavailable', 'webrtc'].includes(error.type)) return;
         if (hosting && members.size && ['peer-unavailable', 'webrtc'].includes(error.type)) return;
         stop(error.type === 'peer-unavailable' ? 'Party unavailable. Check the code and ask the host to stay online.'
             : 'Could not connect to the party. Check your connection and try again.');
@@ -240,12 +264,25 @@ export function openRoom({ code, name, media, iceServers }, onState, onError, re
             peer.on('call', handler);
             return () => peer.off('call', handler);
         },
-        share(id, stream, kind) {
+        share(id, stream, kind, forceRelay) {
             if (stopped || (hosting ? members.size !== 2 || !members.has(id) : id !== hostId)) return;
-            return peer.call(id, stream, { metadata: { kind } });
+            const call = peer.call(id, stream, { metadata: { kind } });
+            if (call && forceRelay && !relayOnly) {
+                // Change only this new offer, before PeerJS applies the local SDP.
+                const pc = call.peerConnection;
+                try {
+                    pc.setConfiguration({ ...pc.getConfiguration(), iceTransportPolicy: 'relay' });
+                } catch {
+                    // Older browsers can still renegotiate with the full server list.
+                }
+            }
+            return call;
         },
-        deviceOff(id, kind) {
-            send(hosting ? members.get(id)?.channel : upstream, { type: 'device-off', kind });
+        deviceOff(id, kind, callId) {
+            send(hosting ? members.get(id)?.channel : upstream, { type: 'device-off', kind, callId });
+        },
+        received(id, kind, callId) {
+            send(hosting ? members.get(id)?.channel : upstream, { type: 'device-received', kind, callId });
         },
         dispatch(data) {
             if (hosting) command(members.get(hostId), data);

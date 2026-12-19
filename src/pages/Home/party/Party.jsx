@@ -18,6 +18,7 @@ export default function Party() {
     const [chat, setChat] = useState([]);
     const [error, setError] = useState('');
     const [connecting, setConnecting] = useState(false);
+    const [retrying, setRetrying] = useState(false);
     const [copied, setCopied] = useState('');
     const [join, setJoin] = useState(code || '');
     const dispatch = useCallback(data => session.current?.dispatch(data), []);
@@ -59,6 +60,7 @@ export default function Party() {
         if (!create && !/^\d{4}$/.test(room)) return setError('Enter a 4-digit room code or invite link.');
         setError('');
         setConnecting(true);
+        setRetrying(false);
         const attempt = getPartyServers();
         pending.current = attempt;
         const iceServers = await attempt;
@@ -73,10 +75,15 @@ export default function Party() {
                 setState({ ...packet, at: performance.now() });
             }
         }
-        function connect(retries) {
+        function connect(retries, relayOnly = false) {
             try {
                 const retry = retries > 0 ? () => connect(retries - 1) : null;
-                session.current = openRoom({ code: room, name, media: initial, iceServers }, receive, leave, retry);
+                const retryRelay = () => {
+                    setRetrying(true);
+                    connect(0, true);
+                };
+                session.current = openRoom({ code: room, name, media: initial, iceServers, relayOnly },
+                    receive, leave, retry, retryRelay);
             } catch {
                 leave('Could not start a party. Try a browser with WebRTC support.');
             }
@@ -123,7 +130,9 @@ export default function Party() {
                         <button disabled={connecting || !join.trim()} className="primary w-full">Join party</button>
                         {!initial && <p>To host, open a movie or episode and select Watch party.</p>}
                         <p>Share the invite only with friends you trust. Direct connections can reveal your IP address to other participants.</p>
-                        {connecting && <button type="button" onClick={() => leave()}>Connecting… Cancel</button>}
+                        {connecting && <button type="button" onClick={() => leave()}>
+                            {retrying ? 'Retrying through a relay…' : 'Connecting…'} Cancel
+                        </button>}
                         {error && <p role="alert">{error}</p>}
                     </form>
                 ) : (
