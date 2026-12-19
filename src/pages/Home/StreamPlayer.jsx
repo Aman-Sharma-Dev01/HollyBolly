@@ -25,7 +25,19 @@ export default function StreamPlayer({ media }) {
                     {protectedMode ? 'If a player refuses to load, try another server.' : 'This player can open new tabs and redirect you.'}
                 </span>
             </div>
-            <div className="flex flex-wrap items-center gap-2 px-1">
+            <label className="sm:hidden flex items-center gap-3 text-sm text-gray-300">
+                Server
+                <select className="min-w-0 flex-1 rounded-lg bg-gray-900 text-white text-base p-2"
+                    value={source.name} onChange={e => {
+                        setSource(VIDEO_SOURCES.find(item => item.name === e.target.value));
+                        setProtectedMode(true);
+                    }}>
+                    {VIDEO_SOURCES.map((src, idx) => (
+                        <option key={src.name} value={src.name}>{idx + 1} · {src.name}</option>
+                    ))}
+                </select>
+            </label>
+            <div className="hidden sm:flex flex-wrap items-center gap-2 px-1">
                 {VIDEO_SOURCES.map((src, idx) => (
                     <button type="button" key={src.name} aria-pressed={source === src}
                         onClick={() => { setSource(src); setProtectedMode(true); }}

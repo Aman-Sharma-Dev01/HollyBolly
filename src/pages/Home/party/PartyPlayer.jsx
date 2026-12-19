@@ -3,6 +3,8 @@ import PropTypes from 'prop-types';
 import PlayerFrame from '../PlayerFrame';
 import { VIDEO_SOURCES } from '../videoSources';
 import { position } from './room';
+import { FaMicrophone, FaMicrophoneSlash, FaVideo, FaVideoSlash, FaRedo, FaSync } from 'react-icons/fa';
+import CallTile from './CallTile';
 
 const source = VIDEO_SOURCES.find(item => item.name === 'CineSrc');
 const origin = new URL(source.movie(1)).origin;
@@ -11,7 +13,7 @@ const format = seconds => {
     return Math.floor(n / 60) + ':' + String(n % 60).padStart(2, '0');
 };
 
-export default function PartyPlayer({ state, canControl, dispatch }) {
+export default function PartyPlayer({ state, canControl, dispatch, call, friend }) {
     const { media, revision, playing } = state;
     const frame = useRef(null);
     const clock = useRef(state);
@@ -103,8 +105,36 @@ export default function PartyPlayer({ state, canControl, dispatch }) {
         current.current = 0;
     }
 
+    const tools = <>
+        {friend && ['audio', 'video'].map(kind => {
+            const live = call.local[kind] === 'live';
+            const pending = call.local[kind] === 'pending';
+            const label = kind === 'audio' ? 'Mic' : 'Camera';
+            return (
+                <button key={kind} aria-pressed={live} title={label + ' for ' + friend.name}
+                    onClick={() => call.toggle(kind)}>
+                    {kind === 'audio' ? (live ? <FaMicrophone /> : <FaMicrophoneSlash />)
+                        : (live ? <FaVideo /> : <FaVideoSlash />)}
+                    {pending ? 'Cancel' : label + (live ? ' on' : ' off')}
+                </button>
+            );
+        })}
+        <button className="ml-auto" aria-label="Resync" title="Resync" onClick={() => { send('setMuted', false); align(true); }}><FaSync /></button>
+        <button aria-label="Reload player" title="Reload player" onClick={reload}><FaRedo /></button>
+        {call.error && <button className="call-error" onClick={call.dismiss}>{call.error} ×</button>}
+    </>;
+
     return (
-        <PlayerFrame key={attempt} frameRef={frame} src={url.href} title={media.title} protectedMode={protectedMode}>
+        <PlayerFrame key={attempt} frameRef={frame} src={url.href} title={media.title} protectedMode={protectedMode}
+            playing={playing && ready && !problem && !call.error && draft === null}
+            tools={tools} overlay={friend && <>
+                {(call.local.audio === 'live' || call.local.video === 'live') &&
+                    <span className="sharing-indicator" role="status">
+                        {call.local.audio === 'live' && <FaMicrophone aria-label="Microphone on" />}
+                        {call.local.video === 'live' && <FaVideo aria-label="Camera on" />}
+                    </span>}
+                {(call.remote.video || call.remote.audio) && <CallTile remote={call.remote} name={friend.name} />}
+            </>}>
             <div className="w-full flex gap-2 items-center tabular-nums">
                 <span>{format(draft ?? time)}</span>
                 <input type="range" className="min-w-0 flex-1 accent-red-500" aria-label="Party timeline"
@@ -120,15 +150,14 @@ export default function PartyPlayer({ state, canControl, dispatch }) {
                 </button>
                 <button disabled={!ready} onClick={() => control(time + 10)}>+10s</button>
             </> : <span>{playing ? 'Playing together' : 'Party paused'}</span>}
-            <label className="flex items-center gap-1">Volume
+            <label className="flex items-center gap-1 flex-1 min-w-0 justify-end">
+                <span className="hidden sm:inline">Volume</span>
                 <input aria-label="Personal volume" type="range" min="0" max="1" step="0.05" value={volume}
-                    className="w-20 accent-red-500" onChange={e => {
+                    className="w-full max-w-24 min-w-0 accent-red-500" onChange={e => {
                         setVolume(Number(e.target.value));
                         send('setMuted', false);
                     }} />
             </label>
-            <button onClick={() => { send('setMuted', false); align(true); }}>Resync</button>
-            <button onClick={reload}>Reload</button>
             {(problem || !protectedMode) && (
                 <button onClick={() => { setProtectedMode(!protectedMode); reload(); }}>
                     {protectedMode ? 'Retry without pop-up protection' : 'Restore pop-up protection'}
@@ -143,4 +172,6 @@ PartyPlayer.propTypes = {
     state: PropTypes.object.isRequired,
     canControl: PropTypes.bool.isRequired,
     dispatch: PropTypes.func.isRequired,
+    call: PropTypes.object.isRequired,
+    friend: PropTypes.object,
 };

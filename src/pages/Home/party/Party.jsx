@@ -3,6 +3,7 @@ import { Link, useLocation, useParams } from 'react-router-dom';
 import PartyPlayer from './PartyPlayer';
 import MediaPicker from './MediaPicker';
 import { MAX_PEOPLE, openRoom } from './room';
+import { usePartyCall } from './usePartyCall';
 import './party.css';
 
 export default function Party() {
@@ -69,6 +70,8 @@ export default function Party() {
     const host = me?.role === 'host';
     const canControl = host || me?.role === 'admin';
     const media = state?.media;
+    const friend = me && state.people.length === 2 ? state.people.find(person => person !== me) : null;
+    const call = usePartyCall(session.current, friend?.id);
 
     return (
         <main className="watch-party min-h-screen text-white p-4 md:p-8">
@@ -102,13 +105,16 @@ export default function Party() {
                         {error && <p role="alert">{error}</p>}
                     </form>
                 ) : (
-                    <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
+                    <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
                         <section className="space-y-4 min-w-0">
                             <p className="text-xs uppercase tracking-widest">Watch party · {me?.role} · CineSrc</p>
                             <h1 className="text-2xl font-bold break-words">{media.title}
                                 {media.type === 'tv' && ` · S${media.season} E${media.episode}`}
                             </h1>
-                            <PartyPlayer key={state.revision} state={state} canControl={canControl} dispatch={dispatch} />
+                            <PartyPlayer key={state.revision} state={state} canControl={canControl} dispatch={dispatch}
+                                call={call} friend={friend} />
+                            <p>{friend ? 'Share your mic or camera with ' + friend.name + '. Drag their video anywhere. Headphones help prevent echo.'
+                                : 'Mic and camera are available when exactly two people are in the room.'}</p>
                             <p>{canControl ? 'Your playback changes apply to everyone.' : 'The host and admins control playback.'}
                                 {' '}If playback stalls, select Resync. Volume and fullscreen are personal.</p>
                             {canControl && <MediaPicker key={state.revision} media={media} onPick={media => dispatch({ type: 'media', media })} />}

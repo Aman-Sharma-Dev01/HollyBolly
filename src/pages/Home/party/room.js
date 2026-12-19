@@ -22,6 +22,7 @@ export function openRoom({ code, name, media }, onState, onError) {
     const hostId = 'hollybolly-' + room;
     const peer = hosting ? new Peer(hostId) : new Peer();
     const members = new Map();
+    const callEvents = new EventTarget();
     let upstream;
     let stopped = false;
     let timer;
@@ -34,6 +35,7 @@ export function openRoom({ code, name, media }, onState, onError) {
     function stop(reason) {
         if (stopped) return;
         stopped = true;
+        callEvents.dispatchEvent(new Event('stop'));
         clearTimeout(startup);
         clearInterval(timer);
         peer.destroy();
@@ -42,6 +44,12 @@ export function openRoom({ code, name, media }, onState, onError) {
 
     function send(channel, packet) {
         if (channel?.open) channel.send(packet);
+    }
+
+    // A device can be switched off before WebRTC reports a closed connection.
+    function deviceOff(id, packet) {
+        if (packet?.type !== 'device-off' || !['audio', 'video'].includes(packet.kind)) return;
+        callEvents.dispatchEvent(new CustomEvent('off', { detail: { id, kind: packet.kind } }));
     }
 
     function publish(packet) {
@@ -113,7 +121,9 @@ export function openRoom({ code, name, media }, onState, onError) {
             sync();
         });
         channel.on('data', data => {
-            if (members.get(member.id) === member) command(member, data);
+            if (members.get(member.id) !== member) return;
+            if (data?.type === 'device-off') deviceOff(member.id, data);
+            else command(member, data);
         });
         function drop() {
             clearTimeout(pending);
@@ -138,6 +148,7 @@ export function openRoom({ code, name, media }, onState, onError) {
         upstream = peer.connect(hostId, { reliable: true, metadata: { name } });
         upstream.on('data', packet => {
             if (stopped || !packet) return;
+            if (packet.type === 'device-off') return deviceOff(hostId, packet);
             if (packet.type === 'removed') return stop('The host removed you from the party.');
             if (packet.type === 'full') return stop('This party is full.');
             if (packet.type === 'locked') return stop('The host has locked this party.');
@@ -147,6 +158,7 @@ export function openRoom({ code, name, media }, onState, onError) {
             if (packet.type !== 'sync' || packet.room !== room || !validMedia(packet.media) ||
                 !Number.isFinite(packet.time) || typeof packet.playing !== 'boolean' ||
                 !Array.isArray(packet.people) || packet.people.length > MAX_PEOPLE ||
+                packet.people[0]?.id !== hostId || !packet.people.some(person => person?.id === peer.id) ||
                 !packet.people.every(person => typeof person?.id === 'string' &&
                     typeof person.name === 'string' && ['host', 'admin', 'viewer'].includes(person.role))) return;
             clearTimeout(startup);
@@ -163,6 +175,10 @@ export function openRoom({ code, name, media }, onState, onError) {
         if (!stopped && !peer.destroyed) peer.reconnect();
     });
     peer.on('error', error => {
+        if ((members.size || upstream?.open) && error.type === 'webrtc') {
+            callEvents.dispatchEvent(new Event('failed'));
+            return;
+        }
         if (hosting && members.size && ['peer-unavailable', 'webrtc'].includes(error.type)) return;
         stop(error.type === 'peer-unavailable' ? 'Party unavailable. Check the code and ask the host to stay online.'
             : 'Could not connect to the party. Check your connection and try again.');
@@ -171,6 +187,18 @@ export function openRoom({ code, name, media }, onState, onError) {
     return {
         stop,
         get id() { return peer.id; },
+        callEvents,
+        onCall(handler) {
+            peer.on('call', handler);
+            return () => peer.off('call', handler);
+        },
+        share(id, stream, kind) {
+            if (stopped || (hosting ? members.size !== 2 || !members.has(id) : id !== hostId)) return;
+            return peer.call(id, stream, { metadata: { kind } });
+        },
+        deviceOff(id, kind) {
+            send(hosting ? members.get(id)?.channel : upstream, { type: 'device-off', kind });
+        },
         dispatch(data) {
             if (hosting) command(members.get(hostId), data);
             else send(upstream, data);

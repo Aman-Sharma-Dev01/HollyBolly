@@ -34,3 +34,129 @@
 .watch-party input[type="number"] { max-width: 5rem; }
 .watch-party :focus-visible { outline: 2px solid #fb7185; }
 .watch-party [role="alert"] { color: #fda4af; }
+
+.watch-party {
+    min-height: 100dvh;
+    padding-top: max(1rem, env(safe-area-inset-top));
+    padding-bottom: max(1rem, env(safe-area-inset-bottom));
+    padding-left: max(1rem, env(safe-area-inset-left));
+    padding-right: max(1rem, env(safe-area-inset-right));
+    overflow-wrap: anywhere;
+}
+.watch-party .party-surface,
+.watch-party .party-surface:enabled:hover {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    background: transparent;
+    touch-action: manipulation;
+    border-radius: 0;
+}
+.party-controls, .party-tools {
+    position: absolute;
+    inset-inline: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .375rem;
+    padding: .65rem;
+    font-size: .75rem;
+    transition: opacity 180ms ease;
+}
+.party-controls {
+    bottom: 0;
+    background: linear-gradient(transparent, #000b 25%, #000e);
+}
+.party-tools {
+    top: 0;
+    background: linear-gradient(#0009, transparent);
+}
+.party-stage.is-full .party-tools { padding-top: max(.5rem, env(safe-area-inset-top)); }
+.party-stage.is-full .party-controls { padding-bottom: max(.5rem, env(safe-area-inset-bottom)); }
+.party-stage.is-full :is(.party-tools, .party-controls) {
+    padding-left: max(.5rem, env(safe-area-inset-left));
+    padding-right: max(.5rem, env(safe-area-inset-right));
+}
+.watch-party .party-stage button:not(.party-surface) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 38px;
+    gap: .35rem;
+    touch-action: manipulation;
+}
+.party-controls input[type="range"] { height: 28px; touch-action: none; }
+.watch-party .party-tools button { background: #141722df; }
+.watch-party .party-tools button[aria-pressed="true"] { background: #056047; }
+.watch-party .party-tools .call-error { width: 100%; background: #881337; }
+.party-stage [data-hidden="true"] {
+    opacity: 0;
+    pointer-events: none;
+}
+.sharing-indicator {
+    display: none;
+    position: absolute;
+    top: max(8px, env(safe-area-inset-top));
+    left: max(8px, env(safe-area-inset-left));
+    background: #065f46;
+    border-radius: 2rem;
+    pointer-events: none;
+    padding: 6px;
+    font-size: 11px;
+    gap: 5px;
+}
+.party-tools[data-hidden="true"] ~ .sharing-indicator { display: flex; }
+.call-tile {
+    position: fixed;
+    z-index: 10000;
+    left: 75vw;
+    top: 14vh;
+    margin: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right))
+        max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
+    width: clamp(116px, 28vw, 208px);
+    border-radius: .85rem;
+    border: 1px solid #ffffff47;
+    box-shadow: 0 6px 25px #0009;
+    background: #111827;
+    font-size: .75rem;
+    font-weight: 600;
+    overflow: hidden;
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+}
+.call-tile:active { cursor: grabbing; }
+.call-tile video {
+    width: 100%;
+    aspect-ratio: 4 / 3;
+    max-height: 28dvh;
+    object-fit: cover;
+    pointer-events: none;
+}
+.watch-party .call-tile button { padding: .375rem; min-width: 32px; }
+@media (max-width: 639px), (max-height: 480px) {
+    .watch-party {
+        padding-left: max(.75rem, env(safe-area-inset-left));
+        padding-right: max(.75rem, env(safe-area-inset-right));
+    }
+    .watch-party header { margin-bottom: .875rem; }
+    .watch-party h1 { font-size: 1.125rem; line-height: 1.35; }
+    .watch-party .panel { padding: .75rem; }
+    .watch-party input:not([type="range"]) { font-size: 16px; }
+    .watch-party .party-stage:not(.is-full) { overflow: visible; }
+    .watch-party .party-stage:not(.is-full) > div:first-child { min-height: 172px; }
+    .party-controls, .party-tools { gap: .25rem; padding: .375rem; }
+    .watch-party .party-stage button:not(.party-surface) { padding: .4rem .5rem; min-width: 36px; }
+    .watch-party .party-stage:not(.is-full) .party-tools:has(.call-error) {
+        position: static;
+    }
+    .watch-party .party-stage:not(.is-full):has(.call-error) .party-controls {
+        position: static;
+    }
+    .call-tile { width: clamp(112px, 30vw, 148px); }
+}
+@media (prefers-reduced-motion: reduce) {
+    .party-controls, .party-tools { transition: none; }
+}
