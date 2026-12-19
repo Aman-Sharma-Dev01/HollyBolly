@@ -1,30 +1,21 @@
 import { memo, useState, useEffect } from 'react';
 import PropTypes from 'prop-types';
 import { FaServer } from 'react-icons/fa';
-
-const SOURCES = [
-  { name: 'Server 1 (VidLink)', url: (id) => `https://vidlink.pro/movie/${id}?primaryColor=c45454&secondaryColor=a2a2a2&iconColor=eefdec&poster=true&title=true&nextbutton=false&player=jw&autoplay=false` },
-  { name: 'Server 2 (VidNest)', url: (id) => `https://vidnest.fun/movie/${id}` },
-  { name: 'Server 3 (VidSrc RU)', url: (id) => `https://vidsrc-embed.ru/embed/movie/${id}?autoPlay=true` },
-  { name: 'Server 4 (Super)', url: (id) => `https://multiembed.mov/?video_id=${id}&tmdb=1&autoPlay=true` },
-  { name: 'Server 5 (EmbedWave)', url: (id) => `https://embedwave.cc/embed/movie/${id}` },
-  { name: 'Server 6 (CineSrc)', url: (id) => `https://cinesrc.st/embed/movie/${id}` },
-  { name: 'Server 7 (VidRock)', url: (id) => `https://vidrock.net/movie/${id}` },
-];
+import { DEFAULT_SOURCE, VIDEO_SOURCES } from '../videoSources';
 
 const VideoPlayer = ({ movieId }) => {
     const [shouldRender, setShouldRender] = useState(false);
-    const [sourceIdx, setSourceIdx] = useState(0);
+    const [source, setSource] = useState(DEFAULT_SOURCE);
 
     useEffect(() => {
         setShouldRender(false);
         const timer = setTimeout(() => setShouldRender(true), 150);
         return () => clearTimeout(timer);
-    }, [movieId, sourceIdx]);
+    }, [movieId, source]);
 
     if (!movieId) return null;
 
-    const iframeSrc = SOURCES[sourceIdx].url(movieId);
+    const iframeSrc = source.movie(movieId);
 
     return (
         <div className="w-full flex flex-col gap-3">
@@ -32,17 +23,18 @@ const VideoPlayer = ({ movieId }) => {
             <div className="flex flex-wrap items-center gap-2 px-1">
                 <FaServer className="text-gray-400 text-sm mr-1" />
                 <span className="text-sm text-gray-400 font-medium mr-2">Source:</span>
-                {SOURCES.map((src, idx) => (
+                {VIDEO_SOURCES.map((src, idx) => (
                     <button
-                        key={idx}
-                        onClick={() => setSourceIdx(idx)}
+                        key={src.name}
+                        aria-pressed={source === src}
+                        onClick={() => setSource(src)}
                         className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-                            sourceIdx === idx 
+                            source === src
                                 ? 'bg-red-600 text-white shadow-md' 
                                 : 'bg-white/5 text-gray-400 hover:bg-white/10 hover:text-white'
                         }`}
                     >
-                        {src.name}
+                        Server {idx + 1} ({src.name})
                     </button>
                 ))}
             </div>
