@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import PropTypes from 'prop-types';
 import PlayerFrame from '../PlayerFrame';
 import { VIDEO_SOURCES } from '../videoSources';
 import { position } from './room';
+import { createPlaybackSync } from './playbackSync';
 import { FaMicrophone, FaMicrophoneSlash, FaVideo, FaVideoSlash, FaRedo, FaSync } from 'react-icons/fa';
 import CallTile, { VoiceControls } from './CallTile';
 import PartySubtitles from './PartySubtitles';
@@ -21,6 +22,9 @@ export default function PartyPlayer({ state, canControl, dispatch, call, friend 
     const [captions, setCaptions] = useState(false);
     const clock = useRef(state);
     const current = useRef(0);
+    const initialized = useRef(false);
+    const timelineReady = useRef(false);
+    const pendingSeek = useRef(false);
     const [time, setTime] = useState(0);
     const [duration, setDuration] = useState(0);
     const [volume, setVolume] = useState(0.8);
@@ -30,6 +34,7 @@ export default function PartyPlayer({ state, canControl, dispatch, call, friend 
     const protectedMode = unprotectedRevision !== revision;
     const [attempt, setAttempt] = useState(0);
     const [draft, setDraft] = useState(null);
+    const scrubbing = draft !== null;
     const [videoHidden, setVideoHidden] = useState(false);
     const [audioBlocked, setAudioBlocked] = useState(false);
     const url = new URL(source[media.type](media.id, media.season, media.episode));
@@ -39,30 +44,57 @@ export default function PartyPlayer({ state, canControl, dispatch, call, friend 
     const send = useCallback((command, ...args) => {
         frame.current?.contentWindow?.postMessage({ type: 'cinesrc:command', command, args }, origin);
     }, []);
+    const sync = useMemo(() => createPlaybackSync(send), [send]);
 
     const align = useCallback((force = false) => {
+        sync.interrupt();
         const target = position(clock.current);
-        if (force || Math.abs(target - current.current) > (clock.current.playing ? 2 : 0.5)) {
-            send('seek', target);
-        }
+        // The iframe can announce readiness before the movie has a timeline.
+        // For a late join, use the latest room position once seeking is possible.
+        const seek = force || Math.abs(target - current.current) > 0.5;
+        pendingSeek.current = seek && !timelineReady.current;
+        if (seek && timelineReady.current) send('seek', target);
         send(clock.current.playing ? 'play' : 'pause');
-    }, [send]);
+    }, [send, sync]);
+
+    const resetPlayer = useCallback(() => {
+        sync.reset();
+        initialized.current = false;
+        timelineReady.current = false;
+        pendingSeek.current = false;
+        current.current = 0;
+        setReady(false);
+        setTime(0);
+        setDraft(null);
+        setDuration(0);
+        setProblem('');
+    }, [sync]);
 
     // Keep the room, fullscreen container and call mounted across title changes.
     // Only the movie iframe and the selected subtitle track belong to a revision.
     useLayoutEffect(() => {
-        const changed = clock.current.revision !== state.revision;
+        const previous = clock.current;
         clock.current = state;
-        if (changed) {
-            current.current = 0;
-            setReady(false);
-            setTime(0);
-            setDraft(null);
-            setDuration(0);
+        if (previous.revision !== state.revision) {
+            resetPlayer();
             setCaptions(false);
-            setProblem('');
-        } else if (ready) align();
-    }, [state, ready, align]);
+        } else if (ready) {
+            // Heartbeats and membership changes only update the reference clock.
+            const seek = previous.seekId !== state.seekId;
+            if (!initialized.current || seek || previous.playing !== state.playing) {
+                initialized.current = true;
+                align(seek);
+            }
+        }
+    }, [state, ready, align, resetPlayer]);
+
+    useEffect(() => {
+        document.addEventListener('visibilitychange', sync.interrupt);
+        return () => {
+            document.removeEventListener('visibilitychange', sync.interrupt);
+            sync.interrupt();
+        };
+    }, [sync]);
 
     useEffect(() => {
         if (ready) send('setVolume', volume);
@@ -72,10 +104,15 @@ export default function PartyPlayer({ state, canControl, dispatch, call, friend 
         const timeout = ready ? null : setTimeout(() => setProblem('Player unavailable. Try reloading.'), 20000);
         function receive(event) {
             if (event.origin !== origin || event.source !== frame.current?.contentWindow) return;
-            const { type, currentTime, duration, result, command } = event.data || {};
+            const { type, currentTime, duration: reportedDuration, result, command } = event.data || {};
             if (type === 'cinesrc:error') {
+                sync.interrupt();
                 setProblem('Stream unavailable. Try reloading or changing the title.');
                 return;
+            }
+            if (['cinesrc:seeking', 'cinesrc:seeked', 'cinesrc:pause', 'cinesrc:ended',
+                'cinesrc:waiting', 'cinesrc:stalled', 'cinesrc:loadedmetadata'].includes(type)) {
+                sync.interrupt();
             }
             if (type === 'cinesrc:ready') send('getDuration');
             if (['cinesrc:ready', 'cinesrc:loadedmetadata', 'cinesrc:timeupdate', 'cinesrc:play'].includes(type)) {
@@ -83,16 +120,26 @@ export default function PartyPlayer({ state, canControl, dispatch, call, friend 
                 setReady(true);
                 setProblem('');
             }
-            const length = type === 'cinesrc:response' && command === 'getDuration' ? result : duration;
-            if (Number.isFinite(length) && length > 0) setDuration(length);
+            const length = type === 'cinesrc:response' && command === 'getDuration' ? result : reportedDuration;
+            const hasDuration = Number.isFinite(length) && length > 0;
+            if (hasDuration) setDuration(length);
+            if (hasDuration || type === 'cinesrc:loadedmetadata' || type === 'cinesrc:timeupdate') {
+                timelineReady.current = true;
+                if (pendingSeek.current) {
+                    pendingSeek.current = false;
+                    send('seek', position(clock.current));
+                }
+            }
             if (Number.isFinite(currentTime) && currentTime >= 0) {
                 current.current = currentTime;
                 setTime(currentTime);
+                if (type === 'cinesrc:timeupdate' && ready && clock.current.playing && !scrubbing && !document.hidden) {
+                    sync.progress(currentTime, position(clock.current), hasDuration ? length : duration);
+                }
             }
-            if (type === 'cinesrc:loadedmetadata') align(true);
             if (type === 'cinesrc:play' && !clock.current.playing) send('pause');
             if (type === 'cinesrc:ended' && clock.current.playing && canControl) {
-                dispatch({ type: 'playback', revision, playing: false, time: 0 });
+                dispatch({ type: 'playback', revision, playing: false, time: 0, seek: true });
             }
         }
         window.addEventListener('message', receive);
@@ -100,11 +147,11 @@ export default function PartyPlayer({ state, canControl, dispatch, call, friend 
             clearTimeout(timeout);
             window.removeEventListener('message', receive);
         };
-    }, [attempt, align, canControl, dispatch, ready, revision, send]);
+    }, [attempt, canControl, dispatch, duration, ready, revision, scrubbing, send, sync]);
 
     function control(nextTime, nextPlaying = playing) {
         if (!canControl) return;
-        dispatch({ type: 'playback', revision, playing: nextPlaying,
+        dispatch({ type: 'playback', revision, playing: nextPlaying, seek: nextPlaying === playing,
             time: Math.max(0, Math.min(duration || 86400, nextTime)) });
     }
 
@@ -114,12 +161,8 @@ export default function PartyPlayer({ state, canControl, dispatch, call, friend 
     }
 
     function reload() {
+        resetPlayer();
         setAttempt(value => value + 1);
-        setReady(false);
-        setProblem('');
-        setDuration(0);
-        setTime(0);
-        current.current = 0;
     }
 
     const tools = <>
@@ -164,7 +207,7 @@ export default function PartyPlayer({ state, canControl, dispatch, call, friend 
                 <span>{format(draft ?? time)}</span>
                 <input type="range" className="min-w-0 flex-1 accent-red-500" aria-label="Party timeline"
                     disabled={!canControl || !duration} max={duration || 1} step="0.1" value={draft ?? time}
-                    onChange={e => setDraft(Number(e.target.value))} onPointerUp={seek} onKeyUp={seek}
+                    onChange={e => { sync.interrupt(); setDraft(Number(e.target.value)); }} onPointerUp={seek} onKeyUp={seek}
                     onPointerCancel={() => setDraft(null)} onBlur={() => setDraft(null)} />
                 <span>{format(duration)}</span>
             </div>

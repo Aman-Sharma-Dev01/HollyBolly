@@ -101,6 +101,7 @@ export function openRoom({ code, name, media, iceServers, relayOnly = false }, o
     let timer;
     let lastSeen = performance.now();
     let revision = 0;
+    let seekId = 0;
     let locked = false;
     let clock = { time: 0, playing: false, at: performance.now() };
     let joined = false;
@@ -147,7 +148,7 @@ export function openRoom({ code, name, media, iceServers, relayOnly = false }, o
         if (stopped) return;
         for (const member of members.values()) member.call?.setActive(members.size === 2);
         publish({
-            type: 'sync', room, media, revision, locked, time: position(clock), playing: clock.playing,
+            type: 'sync', room, media, revision, seekId, locked, time: position(clock), playing: clock.playing,
             callProtocol: CALL_PROTOCOL,
             people: Array.from(members.values(), ({ id, name, role }) => ({ id, name, role })),
         });
@@ -182,9 +183,13 @@ export function openRoom({ code, name, media, iceServers, relayOnly = false }, o
             media = { id, title: clean(title, 200), type, season, episode };
             clock = { time: 0, playing: false, at: performance.now() };
             revision++;
+            seekId = 0;
         } else if (data.type === 'playback' && data.revision === revision &&
             typeof data.playing === 'boolean' && Number.isFinite(data.time) &&
             data.time >= 0 && data.time <= 86400) {
+            // Repeat the counter on heartbeats so a batched update cannot lose
+            // a deliberate seek, even if the requested jump was very small.
+            if (data.seek === true || (data.seek === undefined && data.playing === clock.playing)) seekId++;
             clock = { time: data.time, playing: data.playing, at: performance.now() };
         } else return;
         sync();
@@ -258,6 +263,7 @@ export function openRoom({ code, name, media, iceServers, relayOnly = false }, o
             }
             if (packet.type !== 'sync' || packet.room !== room || !validMedia(packet.media) ||
                 !Number.isSafeInteger(packet.revision) || packet.revision < revision ||
+                (packet.seekId !== undefined && (!Number.isSafeInteger(packet.seekId) || packet.seekId < 0)) ||
                 !Number.isFinite(packet.time) || typeof packet.playing !== 'boolean' ||
                 !Array.isArray(packet.people) || packet.people.length > MAX_PEOPLE ||
                 packet.people[0]?.id !== hostId || !packet.people.some(person => person?.id === peer.id) ||
