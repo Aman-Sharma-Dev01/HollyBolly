@@ -75,6 +75,12 @@ A modern movie and TV show streaming discovery app built with **React 18**, **Vi
 
 The app runs at `http://localhost:5173` by default.
 
+### Watch parties across networks
+
+Deploy `dist` to a static HTTPS host with a fallback to `index.html` for invite links. Watch parties run in the browser with no application server, serverless functions or private TURN keys. When hosting from a local address, set `VITE_SITE_URL` to your public HTTPS origin or share the room code with friends who can open the public site.
+
+PeerJS Cloud connects participants for signaling. WebRTC can relay room messages and calls through [Metered Open Relay](https://www.metered.ca/tools/openrelay/) when a direct connection fails. The browser uses Web Crypto and the service's published static authentication key to generate six-hour credentials. Shared relay availability can vary. Without Web Crypto, only direct connections are available. Each participant streams the movie locally.
+
 ---
 
 ## Project Structure

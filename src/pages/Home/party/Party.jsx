@@ -2,14 +2,17 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useParams } from 'react-router-dom';
 import PartyPlayer from './PartyPlayer';
 import MediaPicker from './MediaPicker';
-import { MAX_PEOPLE, openRoom } from './room';
+import { getPartyServers, MAX_PEOPLE, openRoom } from './room';
 import { usePartyCall } from './usePartyCall';
 import './party.css';
+
+const localAddress = /^(localhost$|\[::1\]$|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/;
 
 export default function Party() {
     const { code } = useParams();
     const initial = useLocation().state?.media;
     const session = useRef(null);
+    const pending = useRef(null);
     const messages = useRef(null);
     const [state, setState] = useState(null);
     const [chat, setChat] = useState([]);
@@ -20,6 +23,7 @@ export default function Party() {
     const dispatch = useCallback(data => session.current?.dispatch(data), []);
 
     const leave = useCallback((reason = '') => {
+        pending.current = null;
         session.current?.stop();
         session.current = null;
         setConnecting(false);
@@ -34,6 +38,7 @@ export default function Party() {
         window.addEventListener('pagehide', exit);
         return () => {
             window.removeEventListener('pagehide', exit);
+            pending.current = null;
             session.current?.stop();
         };
     }, [leave]);
@@ -42,8 +47,9 @@ export default function Party() {
         if (messages.current) messages.current.scrollTop = messages.current.scrollHeight;
     }, [chat]);
 
-    function start(e) {
+    async function start(e) {
         e.preventDefault();
+        if (pending.current || session.current) return;
         const name = new FormData(e.currentTarget).get('name').trim();
         if (!name) return setError('Enter a display name.');
         const create = initial && !join.trim();
@@ -53,6 +59,12 @@ export default function Party() {
         if (!create && !/^\d{4}$/.test(room)) return setError('Enter a 4-digit room code or invite link.');
         setError('');
         setConnecting(true);
+        const attempt = getPartyServers();
+        pending.current = attempt;
+        const iceServers = await attempt;
+        if (pending.current !== attempt) return;
+        pending.current = null;
+
         function receive(packet) {
             if (packet.type === 'chat') {
                 setChat(items => [...items.slice(-79), packet]);
@@ -64,7 +76,7 @@ export default function Party() {
         function connect(retries) {
             try {
                 const retry = retries > 0 ? () => connect(retries - 1) : null;
-                session.current = openRoom({ code: room, name, media: initial }, receive, leave, retry);
+                session.current = openRoom({ code: room, name, media: initial, iceServers }, receive, leave, retry);
             } catch {
                 leave('Could not start a party. Try a browser with WebRTC support.');
             }
@@ -72,7 +84,10 @@ export default function Party() {
         connect(create ? 5 : 0);
     }
 
-    const invite = state && window.location.origin + '/party/' + state.room;
+    const publicSite = import.meta.env.VITE_SITE_URL?.trim().replace(/\/+$/, '');
+    const localInvite = !publicSite && localAddress.test(window.location.hostname);
+    const inviteOrigin = publicSite || window.location.origin;
+    const invite = state && inviteOrigin + '/party/' + state.room;
     const me = state?.people.find(person => person.id === session.current?.id);
     const host = me?.role === 'host';
     const canControl = host || me?.role === 'admin';
@@ -137,6 +152,8 @@ export default function Party() {
                                     }}>Copy invite</button>
                                 </div>
                                 {copied && <p role="status" className="select-all break-all">{copied}</p>}
+                                {localInvite && <p>This link uses a local address. Friends on other networks can enter the room code on the public site.</p>}
+                                {host && !session.current?.hasRelay && <p role="alert">Only direct connections are available. Open the site over HTTPS in a browser that supports Web Crypto to enable the relay.</p>}
                                 {host && <button onClick={() => dispatch({ type: 'lock' })}>
                                     {state.locked ? 'Unlock party' : 'Lock party'}
                                 </button>}

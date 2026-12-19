@@ -1,6 +1,39 @@
 import Peer from 'peerjs';
 
 export const MAX_PEOPLE = 8;
+const CONNECT_TIMEOUT = 30000;
+
+export async function getPartyServers() {
+    const servers = [{ urls: 'stun:stun.l.google.com:19302' }];
+    if (!crypto.subtle) return servers;
+
+    try {
+        // Public static-auth key from https://www.metered.ca/tools/openrelay/
+        // Never put a private TURN key in this browser bundle.
+        const encoder = new TextEncoder();
+        const key = await crypto.subtle.importKey(
+            'raw', encoder.encode('openrelayprojectsecret'),
+            { name: 'HMAC', hash: 'SHA-1' }, false, ['sign']
+        );
+        const expires = Math.floor(Date.now() / 1000) + 6 * 60 * 60;
+        const username = expires + ':' + crypto.getRandomValues(new Uint32Array(2)).join('-');
+        const signature = await crypto.subtle.sign('HMAC', key, encoder.encode(username));
+        servers.push({
+            urls: [
+                'turn:staticauth.openrelay.metered.ca:80?transport=udp',
+                'turn:staticauth.openrelay.metered.ca:80?transport=tcp',
+                'turn:staticauth.openrelay.metered.ca:443?transport=tcp',
+                'turns:staticauth.openrelay.metered.ca:443?transport=tcp',
+            ],
+            username,
+            credential: btoa(String.fromCharCode(...new Uint8Array(signature))),
+        });
+    } catch {
+        // Keep direct connections available if the browser cannot sign TURN credentials.
+    }
+    return servers;
+}
+
 const clean = (text, limit) => typeof text === 'string' ? text.trim().slice(0, limit) : '';
 const numberIn = (n, min, max) => Number.isInteger(n) && n >= min && n <= max;
 
@@ -15,11 +48,17 @@ export function position(clock) {
     return clock.time + (clock.playing ? (performance.now() - clock.at) / 1000 : 0);
 }
 
-export function openRoom({ code, name, media }, onState, onError, retryCode) {
+export function openRoom({ code, name, media, iceServers }, onState, onError, retryCode) {
     const hosting = !code;
     const room = code || String(crypto.getRandomValues(new Uint32Array(1))[0] % 10000).padStart(4, '0');
     const hostId = 'hollybolly-' + room;
-    const peer = hosting ? new Peer(hostId) : new Peer();
+    // PeerJS uses this configuration for both data channels and media calls.
+    const options = { config: { iceServers } };
+    const peer = hosting ? new Peer(hostId, options) : new Peer(options);
+    const hasRelay = iceServers.flatMap(server => server.urls).some(url => /^turns?:/.test(url));
+    const joinError = hasRelay
+        ? 'Could not reach the host. Check both connections and try again.'
+        : 'Could not reach the host directly. The watch party relay is unavailable.';
     const members = new Map();
     const callEvents = new EventTarget();
     let upstream;
@@ -29,7 +68,9 @@ export function openRoom({ code, name, media }, onState, onError, retryCode) {
     let revision = 0;
     let locked = false;
     let clock = { time: 0, playing: false, at: performance.now() };
-    const startup = setTimeout(() => stop('Connection timed out. Check your network and try again.'), 30000);
+    const startup = setTimeout(() => {
+        stop(upstream ? joinError : 'Connection timed out. Check your network and try again.');
+    }, CONNECT_TIMEOUT);
 
     function stop(reason) {
         if (stopped) return;
@@ -103,7 +144,7 @@ export function openRoom({ code, name, media }, onState, onError, retryCode) {
     function register(channel) {
         if (!hosting) return channel.close();
         const member = { channel, id: channel.peer, role: 'viewer', lastChat: -Infinity };
-        const pending = setTimeout(() => channel.close(), 15000);
+        const pending = setTimeout(() => channel.close(), CONNECT_TIMEOUT);
         channel.on('open', () => {
             clearTimeout(pending);
             if (stopped || locked || members.has(member.id) || members.size >= MAX_PEOPLE) {
@@ -165,7 +206,7 @@ export function openRoom({ code, name, media }, onState, onError, retryCode) {
             onState(packet);
         });
         upstream.on('close', () => stop('The host left or the connection closed.'));
-        upstream.on('error', () => stop('Connection lost. Try joining again.'));
+        upstream.on('error', () => stop(upstream.open ? 'Connection lost. Try joining again.' : joinError));
         timer = setInterval(() => {
             if (performance.now() - lastSeen > 30000) stop('No response from the host. Try joining again.');
         }, 5000);
@@ -192,6 +233,7 @@ export function openRoom({ code, name, media }, onState, onError, retryCode) {
 
     return {
         stop,
+        hasRelay,
         get id() { return peer.id; },
         callEvents,
         onCall(handler) {
