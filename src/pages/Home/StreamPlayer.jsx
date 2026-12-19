@@ -10,9 +10,12 @@ const phoneLayout = '(max-width: 639px), (pointer: coarse) and (max-height: 639p
 
 export default function StreamPlayer({ media }) {
     const [source, setSource] = useState(DEFAULT_SOURCE);
-    const [protectedMode, setProtectedMode] = useState(true);
+    const [unprotectedSrc, setUnprotectedSrc] = useState(null);
     const [compact, setCompact] = useState(() => window.matchMedia(phoneLayout).matches);
     const { id, type, season, episode, title } = media;
+    const src = source[type](id, season, episode);
+    const protectedMode = unprotectedSrc !== src;
+    const needsPermission = protectedMode && source.supportsSandbox === false;
 
     useEffect(() => {
         const query = window.matchMedia(phoneLayout);
@@ -22,8 +25,9 @@ export default function StreamPlayer({ media }) {
     }, []);
 
     function selectSource(next) {
+        if (next === source) return;
+        setUnprotectedSrc(null);
         setSource(next);
-        setProtectedMode(true);
     }
 
     const mobileHeader = compact && (
@@ -44,14 +48,26 @@ export default function StreamPlayer({ media }) {
                 <Link to="/party" state={{ media }} className="inline-flex items-center gap-2 rounded-lg bg-red-600 hover:bg-red-500 px-4 py-2 text-sm text-white font-semibold">
                     <FaUsers /> Watch party
                 </Link>
-                <label className="flex items-center gap-2 text-xs text-gray-300">
-                    <input type="checkbox" className="accent-red-600" checked={protectedMode}
-                        onChange={e => setProtectedMode(e.target.checked)} />
-                    Block pop-ups
-                </label>
-                <span className="text-xs text-gray-400">
-                    {protectedMode ? 'If a player refuses to load, try another server.' : 'This player can open new tabs and redirect you.'}
-                </span>
+                {!needsPermission && <>
+                    <label className="flex items-center gap-2 text-xs text-gray-300">
+                        <input type="checkbox" className="accent-red-600" checked={protectedMode}
+                            onChange={e => setUnprotectedSrc(e.target.checked ? null : src)} />
+                        Block pop-ups
+                    </label>
+                    {protectedMode ? (
+                        <span className="text-xs text-gray-400">
+                            Seeing “Please Disable Sandbox”?{' '}
+                            <button type="button" className="font-semibold text-white underline underline-offset-2"
+                                onClick={() => setUnprotectedSrc(src)}>
+                                Retry {source.name} with pop-ups allowed
+                            </button>
+                        </span>
+                    ) : (
+                        <span role="status" className="text-xs text-amber-300">
+                            {source.name} can open new tabs or redirect you. Turn “Block pop-ups” back on or switch servers to restore protection.
+                        </span>
+                    )}
+                </>}
             </div>
             {!compact && <div className="flex flex-wrap items-center gap-2 px-1">
                 {VIDEO_SOURCES.map((src, idx) => (
@@ -64,8 +80,28 @@ export default function StreamPlayer({ media }) {
                     </button>
                 ))}
             </div>}
-            <PlayerFrame mobileHeader={mobileHeader} src={source[type](id, season, episode)}
-                title={title || 'Video stream'} protectedMode={protectedMode} />
+            {needsPermission ? <>
+                {mobileHeader}
+                <div className="flex flex-col items-center justify-center gap-3 rounded-xl bg-black/60 px-4 py-8 text-center sm:aspect-video">
+                    <h3 className="text-base font-semibold text-white">Play {source.name} without pop-up protection?</h3>
+                    <p className="max-w-md text-sm text-gray-300">
+                        {source.name} blocks protected playback. Without protection, it can open new tabs or redirect you.
+                    </p>
+                    <div className="mt-1 flex flex-wrap justify-center gap-2 text-sm font-semibold text-white">
+                        <button type="button" className="min-h-11 rounded-lg bg-red-600 px-4 py-2 hover:bg-red-500"
+                            onClick={() => selectSource(DEFAULT_SOURCE)}>
+                            Use {DEFAULT_SOURCE.name} with protection
+                        </button>
+                        <button type="button" className="min-h-11 rounded-lg bg-white/10 px-4 py-2 hover:bg-white/20"
+                            onClick={() => setUnprotectedSrc(src)}>
+                            Allow {source.name} this time
+                        </button>
+                    </div>
+                </div>
+            </> : (
+                <PlayerFrame mobileHeader={mobileHeader} src={src}
+                    title={title || 'Video stream'} protectedMode={protectedMode} />
+            )}
         </div>
     );
 }

@@ -11,6 +11,7 @@ export const DEFAULT_SOURCE = pathSource('EmbedWave', 'https://embedwave.cc/embe
 export const VIDEO_SOURCES = [
     {
         name: 'VidLink',
+        supportsSandbox: false,
         movie: (id) => `https://vidlink.pro/movie/${id}?${vidLinkOptions}`,
         tv: (id, season, episode) => `https://vidlink.pro/tv/${id}/${season}/${episode}?${vidLinkOptions}`,
     },
