@@ -2,11 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import PropTypes from 'prop-types';
 import { FaExpand, FaCompress } from 'react-icons/fa';
 
-export default function PlayerFrame({ src, title, frameRef, protectedMode = true, children, playing, overlay, tools, reloadKey = 0 }) {
+export default function PlayerFrame({ src, title, frameRef, protectedMode = true, children, playing, overlay, tools, reloadKey = 0, mobileHeader }) {
     const container = useRef(null);
     const [native, setNative] = useState(false);
     const [expanded, setExpanded] = useState(false);
     const full = native || expanded;
+    const mobileFull = Boolean(mobileHeader && full);
+    const autoHide = playing || mobileFull;
     const [hidden, setHidden] = useState(false);
     const timeout = useRef();
     const holding = useRef(false);
@@ -14,14 +16,14 @@ export default function PlayerFrame({ src, title, frameRef, protectedMode = true
     function wake() {
         setHidden(false);
         clearTimeout(timeout.current);
-        if (playing && !holding.current) timeout.current = setTimeout(() => setHidden(true), 3000);
+        if (autoHide && !holding.current) timeout.current = setTimeout(() => setHidden(true), 3000);
     }
 
     useEffect(() => {
         setHidden(false);
-        if (playing) timeout.current = setTimeout(() => setHidden(true), 3000);
+        if (autoHide) timeout.current = setTimeout(() => setHidden(true), 3000);
         return () => clearTimeout(timeout.current);
-    }, [playing, full]);
+    }, [autoHide, full]);
 
     useEffect(() => {
         const changed = () => setNative(document.fullscreenElement === container.current);
@@ -51,7 +53,16 @@ export default function PlayerFrame({ src, title, frameRef, protectedMode = true
         }
     }
 
-    return (
+    return (<>
+        {mobileHeader && !full && (
+            <div className="flex items-center gap-2 min-w-0">
+                {mobileHeader}
+                <button type="button" onClick={toggle} aria-label="Fullscreen"
+                    className="grid h-11 w-11 shrink-0 place-items-center rounded-lg bg-gray-900 text-white active:bg-gray-700">
+                    <FaExpand />
+                </button>
+            </div>
+        )}
         <div ref={container}
             onPointerMove={children ? e => { if (e.pointerType === 'mouse' && !e.target.closest('.call-tile')) wake(); } : undefined}
             onFocus={children ? e => { if (e.target.matches(':focus-visible')) wake(); } : undefined}
@@ -72,7 +83,18 @@ export default function PlayerFrame({ src, title, frameRef, protectedMode = true
                 />
                 {children && <button type="button" className="party-surface" aria-label="Show player controls" onClick={wake} />}
             </div>
-            <div className={children ? 'party-controls' : 'flex flex-wrap items-center gap-2 p-2 bg-[#10141e] text-xs'}
+            {/* Cross-origin iframe taps cannot bubble here. Leave only the top-center
+                button area available to reveal the exit control, never cover the video. */}
+            {mobileFull && (
+                <button type="button" onClick={hidden ? wake : toggle}
+                    onFocus={e => { if (e.target.matches(':focus-visible')) wake(); }}
+                    aria-label={hidden ? 'Show fullscreen controls' : 'Exit fullscreen'}
+                    style={{ top: 'max(8px, env(safe-area-inset-top))' }}
+                    className={`absolute left-1/2 -translate-x-1/2 flex items-center justify-center gap-2 h-11 rounded-full bg-black/75 text-white text-xs transition-opacity motion-reduce:transition-none ${hidden ? 'w-16 opacity-0' : 'px-4 opacity-100'}`}>
+                    <FaCompress /> {!hidden && 'Exit fullscreen'}
+                </button>
+            )}
+            {!mobileHeader && <div className={children ? 'party-controls' : 'flex flex-wrap items-center gap-2 p-2 bg-[#10141e] text-xs'}
                 data-hidden={hidden && playing}
                 onPointerDown={e => {
                     holding.current = e.target.type === 'range';
@@ -85,7 +107,7 @@ export default function PlayerFrame({ src, title, frameRef, protectedMode = true
                 <button type="button" onClick={toggle} aria-label={full ? 'Exit fullscreen' : 'Fullscreen'} className="ml-auto flex items-center gap-2 rounded-lg px-3 py-2 hover:bg-white/10">
                     {full ? <FaCompress /> : <FaExpand />} {!children && (full ? 'Exit fullscreen' : 'Fullscreen')}
                 </button>
-            </div>
+            </div>}
             {tools && <div className="party-tools" data-hidden={hidden && playing} onClick={wake}
                 onPointerDown={e => {
                     holding.current = e.target.type === 'range';
@@ -96,7 +118,7 @@ export default function PlayerFrame({ src, title, frameRef, protectedMode = true
                 onLostPointerCapture={() => { holding.current = false; wake(); }}>{tools}</div>}
             {overlay}
         </div>
-    );
+    </>);
 }
 
 PlayerFrame.propTypes = {
@@ -108,5 +130,6 @@ PlayerFrame.propTypes = {
     playing: PropTypes.bool,
     overlay: PropTypes.node,
     tools: PropTypes.node,
+    mobileHeader: PropTypes.node,
     reloadKey: PropTypes.oneOfType([PropTypes.number, PropTypes.string]),
 };
