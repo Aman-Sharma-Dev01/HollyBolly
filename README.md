@@ -81,7 +81,11 @@ Deploy `dist` to a static HTTPS host with a fallback to `index.html` for invite 
 
 PeerJS Cloud handles signaling. WebRTC uses the PeerJS default ICE servers and adds [Metered Open Relay](https://www.metered.ca/tools/openrelay/) over UDP, TCP and TLS when Web Crypto is available. The browser uses the service's published static authentication key to generate six-hour credentials. Shared relay availability can vary. Each participant streams the movie locally.
 
-If the initial connection fails before the room opens, the guest retries once with relay-only ICE. Camera and microphone sharing wait for the other browser to acknowledge each track and retry independently. Both participants should use the same deployed version. A missing relay address means the browser did not obtain a TURN candidate in time. A relay address alone does not guarantee a usable connection.
+If joining fails, the guest retries once. The retry forces relay-only ICE when the browser obtained a TURN address. Otherwise it keeps all routes available, including a relay on the host side. A relay address alone does not guarantee a usable connection.
+
+For a dedicated relay, optionally set `VITE_PARTY_ICE_URL` to an HTTPS endpoint that returns a JSON array of temporary WebRTC ICE servers or an object with an `iceServers` array. Each TURN entry needs `urls`, `username` and `credential`. The browser requests this endpoint without cookies. Keep API keys and permanent relay credentials out of the URL and the frontend bundle. The default setup needs no extra endpoint.
+
+Two-person calls share the room's WebRTC connection. The first mic or camera action negotiates both media tracks. Each person grants access to their own devices independently. If the browser blocks voice playback, tap **Tap to hear**. Refresh both browsers after deploying changes to the call protocol.
 
 ---
 

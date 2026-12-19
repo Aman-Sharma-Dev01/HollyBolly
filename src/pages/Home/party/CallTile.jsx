@@ -1,24 +1,47 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import PropTypes from 'prop-types';
 import { FaEyeSlash, FaMinus, FaPlus, FaVolumeMute, FaVolumeUp } from 'react-icons/fa';
 
 function usePlayback(stream, ref) {
     const [blocked, setBlocked] = useState(false);
+    const play = useCallback(() => {
+        const element = ref.current;
+        if (!element || !stream || element.srcObject !== stream) return;
+        element.play().catch(error => {
+            if (element.srcObject === stream && element.paused && error.name !== 'AbortError') setBlocked(true);
+        });
+    }, [ref, stream]);
+
     useEffect(() => {
         const element = ref.current;
         setBlocked(false);
         if (!element || !stream) return;
+        const playing = () => setBlocked(false);
+        const paused = () => {
+            if (element.paused && stream.active) setBlocked(true);
+        };
+        const resume = () => {
+            if (document.visibilityState === 'visible' && element.paused) play();
+        };
+        element.addEventListener('playing', playing);
+        element.addEventListener('pause', paused);
+        document.addEventListener('visibilitychange', resume);
+        const tracks = stream.getTracks();
+        tracks.forEach(track => track.addEventListener('unmute', resume));
         element.srcObject = stream;
-        element.play().catch(() => {
-            if (element.srcObject === stream) setBlocked(true);
-        });
-        return () => { element.srcObject = null; };
-    }, [ref, stream]);
-
-    return [blocked, () => ref.current.play().then(() => setBlocked(false)).catch(() => setBlocked(true))];
+        play();
+        return () => {
+            element.removeEventListener('playing', playing);
+            element.removeEventListener('pause', paused);
+            document.removeEventListener('visibilitychange', resume);
+            tracks.forEach(track => track.removeEventListener('unmute', resume));
+            element.srcObject = null;
+        };
+    }, [ref, stream, play]);
+    return [blocked, play];
 }
 
-export function VoiceControls({ remote, name }) {
+export function VoiceControls({ remote, name, onBlocked }) {
     const audio = useRef(null);
     const mixer = useRef(null);
     const [volume, setVolume] = useState(100);
@@ -28,10 +51,19 @@ export function VoiceControls({ remote, name }) {
     const maxVolume = boostAvailable ? 150 : 100;
     const audibleVolume = muted ? 0 : Math.min(volume, maxVolume);
 
-    // Keep native playback until a user gesture can start Web Audio. This also
-    // supports mobile browsers where changing the audio element volume is ignored.
-    function enableMixer() {
+    useEffect(() => {
+        onBlocked(audioBlocked && !muted);
+        return () => onBlocked(false);
+    }, [audioBlocked, muted, onBlocked]);
+
+    // Ordinary voice playback uses the native element. Mix only for a boost
+    // or when the browser does not let the page lower the native volume.
+    function enableMixer(next) {
         if (!boostAvailable || !remote.audio) return;
+        if (next <= 100) {
+            audio.current.volume = next / 100;
+            if (Math.abs(audio.current.volume - next / 100) < 0.001) return;
+        }
         if (mixer.current) {
             mixer.current.context.resume().catch(() => {});
             return;
@@ -60,9 +92,9 @@ export function VoiceControls({ remote, name }) {
         const element = audio.current;
         if (!element) return;
         const output = mixer.current;
-        const mixing = output?.context.state === 'running';
-        element.muted = mixing || level.current === 0;
         element.volume = Math.min(1, level.current);
+        const mixing = output?.context.state === 'running' && Math.abs(element.volume - level.current) > 0.001;
+        element.muted = mixing || level.current === 0;
         if (output) output.gain.gain.value = mixing ? level.current : 0;
     }
 
@@ -92,15 +124,19 @@ export function VoiceControls({ remote, name }) {
     }, [audibleVolume, remote.audio, boostAvailable]);
 
     return (
-        <div className="friend-volume">
-            <audio ref={audio} autoPlay />
+        <div className={remote.audio ? 'friend-volume' : 'hidden'}>
+            <audio ref={audio} autoPlay playsInline />
             <button aria-label={muted || audioBlocked ? 'Hear friend' : 'Mute friend'}
                 onClick={() => {
-                    if (muted || audioBlocked) enableMixer();
-                    if (audioBlocked) { setMuted(false); playAudio(); }
-                    else setMuted(value => !value);
+                    if (muted || audioBlocked) {
+                        level.current = Math.min(volume, maxVolume) / 100;
+                        enableMixer(volume);
+                        setMuted(false);
+                        applyVolume();
+                        playAudio();
+                    } else setMuted(true);
                 }}>
-                {audioBlocked ? 'Listen' : muted ? <FaVolumeMute /> : <FaVolumeUp />}
+                {audioBlocked ? 'Tap to hear' : muted ? <FaVolumeMute /> : <FaVolumeUp />}
             </button>
             <label className="flex flex-1 min-w-0 items-center gap-1 pr-2 tabular-nums">
                 <input type="range" min="0" max={maxVolume} step="5"
@@ -110,7 +146,7 @@ export function VoiceControls({ remote, name }) {
                     value={audibleVolume}
                     onChange={e => {
                         const next = Number(e.target.value);
-                        enableMixer();
+                        enableMixer(next);
                         if (next > 0) {
                             setVolume(next);
                             if (audioBlocked) playAudio();
@@ -123,7 +159,8 @@ export function VoiceControls({ remote, name }) {
     );
 }
 
-VoiceControls.propTypes = { name: PropTypes.string.isRequired, remote: PropTypes.object.isRequired };
+const participantProps = { name: PropTypes.string.isRequired, remote: PropTypes.object.isRequired };
+VoiceControls.propTypes = { ...participantProps, onBlocked: PropTypes.func.isRequired };
 
 export default function CallTile({ remote, name, onHide, hidden }) {
     const tile = useRef(null);
@@ -236,7 +273,7 @@ export default function CallTile({ remote, name, onHide, hidden }) {
 }
 
 CallTile.propTypes = {
-    ...VoiceControls.propTypes,
+    ...participantProps,
     hidden: PropTypes.bool.isRequired,
     onHide: PropTypes.func.isRequired,
 };

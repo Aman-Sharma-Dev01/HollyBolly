@@ -75,15 +75,15 @@ export default function Party() {
                 setState({ ...packet, at: performance.now() });
             }
         }
-        function connect(retries, relayOnly = false) {
+        function connect(retries, retryPolicy) {
             try {
                 const retry = retries > 0 ? () => connect(retries - 1) : null;
-                const retryRelay = () => {
+                const retryJoin = create || retryPolicy !== undefined ? null : canRelay => {
                     setRetrying(true);
-                    connect(0, true);
+                    connect(0, canRelay);
                 };
-                session.current = openRoom({ code: room, name, media: initial, iceServers, relayOnly },
-                    receive, leave, retry, retryRelay);
+                session.current = openRoom({ code: room, name, media: initial, iceServers, relayOnly: retryPolicy === true },
+                    receive, leave, retry, retryJoin);
             } catch {
                 leave('Could not start a party. Try a browser with WebRTC support.');
             }
@@ -131,7 +131,7 @@ export default function Party() {
                         {!initial && <p>To host, open a movie or episode and select Watch party.</p>}
                         <p>Share the invite only with friends you trust. Direct connections can reveal your IP address to other participants.</p>
                         {connecting && <button type="button" onClick={() => leave()}>
-                            {retrying ? 'Retrying through a relay…' : 'Connecting…'} Cancel
+                            {retrying ? 'Retrying the connection…' : 'Connecting…'} Cancel
                         </button>}
                         {error && <p role="alert">{error}</p>}
                     </form>
@@ -142,13 +142,14 @@ export default function Party() {
                             <h1 className="text-2xl font-bold break-words">{media.title}
                                 {media.type === 'tv' && ` · S${media.season} E${media.episode}`}
                             </h1>
-                            <PartyPlayer key={state.revision} state={state} canControl={canControl} dispatch={dispatch}
+                            <PartyPlayer state={state} canControl={canControl} dispatch={dispatch}
                                 call={call} friend={friend} />
                             <p>{friend ? 'Tap the video to resize or hide it. Drag it past either side to hide it, then use Show video in the player controls to bring it back.'
                                 : 'Mic and camera are available when exactly two people are in the room.'}</p>
                             <p>{canControl ? 'Your playback changes apply to everyone.' : 'The host and admins control playback.'}
                                 {' '}If playback stalls, select Resync. Volume and fullscreen are personal.</p>
-                            {canControl && <MediaPicker key={state.revision} media={media} onPick={media => dispatch({ type: 'media', media })} />}
+                            {canControl && <MediaPicker key={`picker-${state.revision}`} media={media}
+                                onPick={media => dispatch({ type: 'media', media, revision: state.revision })} />}
                         </section>
                         <aside className="space-y-4 min-w-0">
                             <section className="panel space-y-3">

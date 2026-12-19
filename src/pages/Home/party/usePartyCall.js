@@ -1,196 +1,224 @@
-import { useEffect, useRef, useState } from 'react';
+import { useSyncExternalStore } from 'react';
 
 const constraints = {
     audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     video: { facingMode: 'user', width: { ideal: 480 }, height: { ideal: 360 }, frameRate: { ideal: 15 } },
 };
-const release = stream => stream?.getTracks().forEach(track => track.stop());
+const kinds = ['audio', 'video'];
+const idle = { local: {}, remote: {}, error: '' };
+const empty = () => idle;
+const noop = () => {};
+
+// The room already has a working ICE/DTLS transport. Negotiate two bidirectional
+// tracks on that transport once. Switching a device never opens another call.
+export function createPartyCall(channel, offerer, compatible) {
+    const pc = channel.peerConnection;
+    const listeners = new Set();
+    const devices = {};
+    const remoteOn = {};
+    const transceivers = {};
+    let state = idle;
+    let active = false;
+    let closed = false;
+    let ready = false;
+    let negotiating = false;
+    let setupTimer;
+
+    function update(changes) {
+        state = { ...state, ...changes };
+        listeners.forEach(listener => listener());
+    }
+
+    function send(action, data = {}) {
+        if (!closed && channel.open) channel.send({ type: 'party-call', action, ...data });
+    }
+
+    function stopDevice(kind) {
+        const device = devices[kind];
+        if (!device) return;
+        delete devices[kind];
+        device.track?.stop();
+        const sender = transceivers[kind]?.sender;
+        if (sender) sender.replaceTrack(null).catch(noop);
+        if (state.local[kind] === 'live') send('device', { kind, enabled: false });
+        update({ local: { ...state.local, [kind]: null } });
+    }
+
+    function failed(message) {
+        for (const kind of kinds) {
+            if (state.local[kind] === 'pending') stopDevice(kind);
+        }
+        if (active) update({ error: message });
+    }
+
+    async function attach(kind) {
+        const device = devices[kind];
+        if (!active || !ready || !device?.track || device.attaching) return;
+        device.attaching = true;
+        try {
+            await transceivers[kind].sender.replaceTrack(device.track);
+            if (devices[kind] !== device) return;
+            send('device', { kind, enabled: true });
+            update({ local: { ...state.local, [kind]: 'live' } });
+        } catch {
+            if (devices[kind] !== device) return;
+            stopDevice(kind);
+            update({ error: 'Could not share this device. Try turning it on again.' });
+        }
+    }
+
+    function showRemote(kind) {
+        if (!active || !ready) return;
+        // The receiver belongs to the room connection. Stopping its track here
+        // would permanently silence the next microphone or camera toggle.
+        const track = transceivers[kind].receiver.track;
+        const stream = remoteOn[kind] ? new MediaStream([track]) : null;
+        update({ remote: { ...state.remote, [kind]: stream } });
+    }
+
+    function connected() {
+        if (closed) return;
+        for (const kind of kinds) {
+            const transceiver = pc.getTransceivers().find(t => t.receiver.track.kind === kind);
+            if (transceiver?.currentDirection !== 'sendrecv') throw new Error('Missing media direction');
+            transceivers[kind] = transceiver;
+        }
+        clearTimeout(setupTimer);
+        ready = true;
+        negotiating = false;
+        for (const kind of kinds) {
+            showRemote(kind);
+            attach(kind);
+        }
+    }
+
+    // Only the guest (the original offerer) ever creates an offer, including
+    // when both people tap Mic at the same time. SDP goes over the room channel.
+    async function negotiate(action, sdp) {
+        if (closed || ready) return;
+        try {
+            if (action === 'request' && offerer && !negotiating) {
+                negotiating = true;
+                for (const kind of kinds) {
+                    if (!pc.getTransceivers().some(t => t.receiver.track.kind === kind)) {
+                        pc.addTransceiver(kind, { direction: 'sendrecv' });
+                    }
+                }
+                const offer = await pc.createOffer();
+                if (closed) return;
+                await pc.setLocalDescription(offer);
+                send('offer', { sdp: offer.sdp });
+            } else if (action === 'offer' && !offerer && !negotiating) {
+                negotiating = true;
+                await pc.setRemoteDescription({ type: 'offer', sdp });
+                if (closed) return;
+                for (const transceiver of pc.getTransceivers()) transceiver.direction = 'sendrecv';
+                const answer = await pc.createAnswer();
+                await pc.setLocalDescription(answer);
+                send('answer', { sdp: answer.sdp });
+                connected();
+            } else if (action === 'answer' && offerer && negotiating && pc.signalingState === 'have-local-offer') {
+                await pc.setRemoteDescription({ type: 'answer', sdp });
+                connected();
+            }
+        } catch {
+            negotiating = false;
+            failed('Could not set up voice and video. Both people should refresh and rejoin the party.');
+        }
+    }
+
+    function receive(packet) {
+        if (closed || !compatible) return;
+        const { action, kind, enabled, sdp } = packet;
+        if (action === 'device') {
+            if (!active || !kinds.includes(kind) || typeof enabled !== 'boolean') return;
+            remoteOn[kind] = enabled;
+            showRemote(kind);
+        } else if (action === 'request' && active) {
+            negotiate(action);
+        } else if (['offer', 'answer'].includes(action) && typeof sdp === 'string' && sdp.length <= 65536) {
+            negotiate(action, sdp);
+        }
+    }
+
+    async function toggle(kind) {
+        if (!active || !kinds.includes(kind)) return;
+        if (!compatible) {
+            update({ error: 'Your friend is using a different call version. Both people should refresh the page and rejoin.' });
+            return;
+        }
+        update({ error: '' });
+        if (devices[kind]) return stopDevice(kind);
+        if (!navigator.mediaDevices?.getUserMedia) {
+            update({ error: 'Camera and microphone access requires HTTPS and a supported browser.' });
+            return;
+        }
+        const device = {};
+        devices[kind] = device;
+        update({ local: { ...state.local, [kind]: 'pending' } });
+        const label = kind === 'audio' ? 'microphone' : 'camera';
+        try {
+            const stream = await navigator.mediaDevices.getUserMedia({ [kind]: constraints[kind] });
+            if (!active || devices[kind] !== device) {
+                stream.getTracks().forEach(track => track.stop());
+                return;
+            }
+            device.track = stream.getTracks()[0];
+            device.track.addEventListener('ended', () => {
+                if (devices[kind] === device) stopDevice(kind);
+            });
+            if (ready) return attach(kind);
+            clearTimeout(setupTimer);
+            setupTimer = setTimeout(() => {
+                if (!ready && Object.keys(devices).length) {
+                    failed('Call setup timed out. Make sure both people have refreshed the app and joined the same version.');
+                }
+            }, 20000);
+            if (offerer) negotiate('request');
+            else send('request');
+        } catch (error) {
+            if (devices[kind] !== device) return;
+            stopDevice(kind);
+            update({ error: error.name === 'NotAllowedError'
+                ? 'Allow ' + label + ' access in your browser settings and try again.'
+                : 'Could not start your ' + label + '. Check that it is available.' });
+        }
+    }
+
+    function setActive(value) {
+        if (active === value) return;
+        active = value;
+        if (active) return;
+        clearTimeout(setupTimer);
+        for (const kind of kinds) {
+            stopDevice(kind);
+            remoteOn[kind] = false;
+        }
+        update(idle);
+    }
+
+    return {
+        setActive, receive, toggle,
+        close() {
+            closed = true;
+            setActive(false);
+            listeners.clear();
+        },
+        subscribe(listener) {
+            listeners.add(listener);
+            return () => listeners.delete(listener);
+        },
+        getSnapshot: () => state,
+        dismiss: () => update({ error: '' }),
+    };
+}
 
 export function usePartyCall(session, otherId) {
-    const actions = useRef(null);
-    const [local, setLocal] = useState({});
-    const [remote, setRemote] = useState({});
-    const [error, setError] = useState('');
+    const link = otherId ? session?.getCall(otherId) : null;
+    const state = useSyncExternalStore(link?.subscribe ?? noopSubscribe, link?.getSnapshot ?? empty);
+    return { ...state, toggle: link?.toggle ?? noop, dismiss: link?.dismiss ?? noop };
+}
 
-    useEffect(() => {
-        setLocal({});
-        setRemote({});
-        setError('');
-        if (!session) return;
-
-        // One outgoing connection per device lets either participant switch
-        // camera or microphone independently without restarting the other track.
-        const outgoing = {};
-        const incoming = {};
-        let active = true;
-
-        function close(kind, slots) {
-            const item = slots[kind];
-            if (!item) return;
-            delete slots[kind];
-            clearTimeout(item.timeout);
-            release(item.stream);
-            item.call?.close();
-            if (slots === outgoing) {
-                if (item.call) session.deviceOff(otherId, kind, item.call.connectionId);
-                if (active) setLocal(prev => ({ ...prev, [kind]: null }));
-            } else if (active) setRemote(prev => ({ ...prev, [kind]: null }));
-        }
-
-        function publish(item, kind, retry = false) {
-            const call = session.share(otherId, item.stream, kind, retry);
-            if (!call) throw new Error('Cannot start call');
-            item.call = call;
-            setLocal(prev => ({ ...prev, [kind]: retry ? 'retrying' : 'pending' }));
-            if (retry && kind === 'video') {
-                // Leave more bandwidth for the movie when the camera needs a relay.
-                item.stream.getVideoTracks()[0]?.applyConstraints({
-                    width: { ideal: 320 }, height: { ideal: 240 }, frameRate: { ideal: 12 },
-                }).catch(() => {});
-            }
-
-            function failed() {
-                if (!active || outgoing[kind] !== item || item.call !== call) return;
-                clearTimeout(item.timeout);
-                if (!retry && session.hasRelay && item.stream.active) {
-                    // Detach the failed attempt without releasing the user's device.
-                    item.call = null;
-                    call.close();
-                    try {
-                        publish(item, kind, true);
-                        return;
-                    } catch {
-                        item.call = call;
-                    }
-                }
-                close(kind, outgoing);
-                const device = kind === 'video' ? 'camera' : 'microphone';
-                setError('Your friend could not receive your ' + device + '. Check both networks and turn it on again.');
-            }
-            item.timeout = setTimeout(failed, retry ? 25000 : 15000);
-            call.on('error', failed);
-            call.on('close', failed);
-        }
-
-        // A successful permission prompt or SDP answer does not prove media arrived.
-        function received({ detail }) {
-            const item = outgoing[detail.kind];
-            if (detail.id !== otherId || !item?.call || item.call.connectionId !== detail.callId) return;
-            clearTimeout(item.timeout);
-            setLocal(prev => ({ ...prev, [detail.kind]: 'live' }));
-        }
-
-        function watchIncoming(item, kind) {
-            const ended = () => {
-                if (incoming[kind] === item) close(kind, incoming);
-            };
-            item.call.on('close', ended);
-            item.call.on('error', ended);
-            return ended;
-        }
-
-        async function toggle(kind) {
-            if (!active || !otherId) return;
-            setError('');
-            if (outgoing[kind]) return close(kind, outgoing);
-            if (!navigator.mediaDevices?.getUserMedia) {
-                setError('Calls require HTTPS and a browser with camera and microphone support.');
-                return;
-            }
-
-            const item = {};
-            outgoing[kind] = item;
-            setLocal(prev => ({ ...prev, [kind]: 'pending' }));
-            try {
-                const stream = await navigator.mediaDevices.getUserMedia({ [kind]: constraints[kind] });
-                // The permission prompt may outlive this room or this participant.
-                if (!active || outgoing[kind] !== item) return release(stream);
-                item.stream = stream;
-                stream.getTracks().forEach(track => track.addEventListener('ended', () => {
-                    if (outgoing[kind] === item) close(kind, outgoing);
-                }));
-                publish(item, kind);
-            } catch (err) {
-                if (outgoing[kind] !== item) return;
-                close(kind, outgoing);
-                const label = kind === 'audio' ? 'microphone' : 'camera';
-                setError(err.name === 'NotAllowedError'
-                    ? 'Allow ' + label + ' access in your browser settings and try again.'
-                    : 'Could not start your ' + label + '. Check the device and connection.');
-            }
-        }
-
-        const unsubscribe = session.onCall(call => {
-            const kind = call.metadata?.kind;
-            if (!active || !otherId || call.peer !== otherId || !['audio', 'video'].includes(kind)) {
-                call.close();
-                return;
-            }
-            close(kind, incoming);
-            const item = { call };
-            incoming[kind] = item;
-            const ended = watchIncoming(item, kind);
-            async function confirmDelivery() {
-                if (incoming[kind] !== item) return;
-                // Some browsers unmute a track during negotiation, before any RTP arrives.
-                if (call.peerConnection?.getStats) {
-                    try {
-                        const stats = await call.peerConnection.getStats();
-                        if (incoming[kind] !== item) return;
-                        const received = Array.from(stats.values()).some(report =>
-                            report.type === 'inbound-rtp' && report.bytesReceived > 0 &&
-                            (kind !== 'video' || report.framesReceived === undefined || report.framesReceived > 0));
-                        if (!received) {
-                            item.timeout = setTimeout(confirmDelivery, 500);
-                            return;
-                        }
-                    } catch {
-                        // If stats are unavailable, rely on the track's unmute event.
-                    }
-                }
-                if (incoming[kind] === item) session.received(otherId, kind, call.connectionId);
-            }
-            call.on('stream', stream => {
-                if (incoming[kind] !== item) return release(stream);
-                const track = stream.getTracks().find(track => track.kind === kind);
-                if (!track) return ended();
-                track.addEventListener('ended', ended);
-                item.stream = new MediaStream([track]);
-                function available() {
-                    if (incoming[kind] !== item || track.readyState !== 'live') return;
-                    setRemote(prev => ({ ...prev, [kind]: item.stream }));
-                    confirmDelivery();
-                }
-                if (track.muted) track.addEventListener('unmute', available, { once: true });
-                else available();
-            });
-            // Answer receive-only. Sending always requires an explicit local action.
-            call.answer();
-        });
-
-        function off({ detail }) {
-            if (detail.id === otherId && incoming[detail.kind]?.call.connectionId === detail.callId) {
-                close(detail.kind, incoming);
-            }
-        }
-        function stop() {
-            active = false;
-            Object.keys(outgoing).forEach(kind => close(kind, outgoing));
-            Object.keys(incoming).forEach(kind => close(kind, incoming));
-        }
-        actions.current = toggle;
-        session.callEvents.addEventListener('off', off);
-        session.callEvents.addEventListener('stop', stop);
-        session.callEvents.addEventListener('received', received);
-        return () => {
-            actions.current = null;
-            unsubscribe();
-            session.callEvents.removeEventListener('off', off);
-            session.callEvents.removeEventListener('stop', stop);
-            session.callEvents.removeEventListener('received', received);
-            stop();
-        };
-    }, [session, otherId]);
-
-    return { local, remote, error, toggle: kind => actions.current?.(kind), dismiss: () => setError('') };
+function noopSubscribe() {
+    return noop;
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import PropTypes from 'prop-types';
 import PlayerFrame from '../PlayerFrame';
 import { VIDEO_SOURCES } from '../videoSources';
@@ -26,10 +26,12 @@ export default function PartyPlayer({ state, canControl, dispatch, call, friend 
     const [volume, setVolume] = useState(0.8);
     const [ready, setReady] = useState(false);
     const [problem, setProblem] = useState('');
-    const [protectedMode, setProtectedMode] = useState(true);
+    const [unprotectedRevision, setUnprotectedRevision] = useState(null);
+    const protectedMode = unprotectedRevision !== revision;
     const [attempt, setAttempt] = useState(0);
     const [draft, setDraft] = useState(null);
     const [videoHidden, setVideoHidden] = useState(false);
+    const [audioBlocked, setAudioBlocked] = useState(false);
     const url = new URL(source[media.type](media.id, media.season, media.episode));
     const options = { controls: false, autoplay: false, autonext: false, autoskip: false, continueprompt: false, t: 0 };
     for (const [key, value] of Object.entries(options)) url.searchParams.set(key, value);
@@ -46,9 +48,20 @@ export default function PartyPlayer({ state, canControl, dispatch, call, friend 
         send(clock.current.playing ? 'play' : 'pause');
     }, [send]);
 
-    useEffect(() => {
+    // Keep the room, fullscreen container and call mounted across title changes.
+    // Only the movie iframe and the selected subtitle track belong to a revision.
+    useLayoutEffect(() => {
+        const changed = clock.current.revision !== state.revision;
         clock.current = state;
-        if (ready) align();
+        if (changed) {
+            current.current = 0;
+            setReady(false);
+            setTime(0);
+            setDraft(null);
+            setDuration(0);
+            setCaptions(false);
+            setProblem('');
+        } else if (ready) align();
     }, [state, ready, align]);
 
     useEffect(() => {
@@ -113,32 +126,31 @@ export default function PartyPlayer({ state, canControl, dispatch, call, friend 
         {friend && ['audio', 'video'].map(kind => {
             const live = call.local[kind] === 'live';
             const pending = call.local[kind] === 'pending';
-            const retrying = call.local[kind] === 'retrying';
             const label = kind === 'audio' ? 'Mic' : 'Camera';
             return (
-                <button key={kind} aria-pressed={live} aria-busy={pending || retrying}
-                    title={pending || retrying ? 'Cancel ' + label : label + ' for ' + friend.name}
+                <button key={kind} aria-pressed={live} aria-busy={pending}
+                    title={pending ? 'Cancel ' + label : label + ' for ' + friend.name}
                     onClick={() => call.toggle(kind)}>
                     {kind === 'audio' ? (live ? <FaMicrophone /> : <FaMicrophoneSlash />)
                         : (live ? <FaVideo /> : <FaVideoSlash />)}
-                    {retrying ? 'Retrying…' : pending ? 'Connecting…' : label + (live ? ' on' : ' off')}
+                    {label + (pending ? '…' : live ? ' on' : ' off')}
                 </button>
             );
         })}
         <button className="ml-auto" aria-label="Resync" title="Resync" onClick={() => { send('setMuted', false); align(true); }}><FaSync /></button>
         <button aria-label="Reload player" title="Reload player" onClick={reload}><FaRedo /></button>
-        {friend && (call.remote.audio || videoHidden) && <div className="friend-tools">
-            {call.remote.audio && <VoiceControls remote={call.remote} name={friend.name} />}
+        {friend && <div className={call.remote.audio || (videoHidden && call.remote.video) ? 'friend-tools' : 'hidden'}>
+            <VoiceControls key={friend.id} remote={call.remote} name={friend.name} onBlocked={setAudioBlocked} />
             {videoHidden && call.remote.video && <button onClick={() => setVideoHidden(false)}>Show video</button>}
         </div>}
         {call.error && <button className="call-error" onClick={call.dismiss}>{call.error} ×</button>}
     </>;
 
     return (
-        <PlayerFrame reloadKey={attempt} frameRef={frame} src={url.href} title={media.title} protectedMode={protectedMode}
-            playing={playing && ready && !problem && !call.error && draft === null}
+        <PlayerFrame reloadKey={`${revision}-${attempt}`} frameRef={frame} src={url.href} title={media.title} protectedMode={protectedMode}
+            playing={playing && ready && !problem && !call.error && !audioBlocked && draft === null}
             tools={tools} overlay={<>
-                <PartySubtitles media={media} time={time} dialog={subtitleDialog}
+                <PartySubtitles key={revision} media={media} time={time} dialog={subtitleDialog}
                     enabled={captions} setEnabled={setCaptions} />
                 {friend && (call.local.audio || call.local.video) &&
                     <span className="sharing-indicator" role="status">
@@ -175,7 +187,7 @@ export default function PartyPlayer({ state, canControl, dispatch, call, friend 
                 aria-pressed={captions} className={captions ? 'primary' : ''}
                 onClick={() => subtitleDialog.current.showModal()}>CC</button>
             {(problem || !protectedMode) && (
-                <button onClick={() => { setProtectedMode(!protectedMode); reload(); }}>
+                <button onClick={() => { setUnprotectedRevision(protectedMode ? revision : null); reload(); }}>
                     {protectedMode ? 'Retry without pop-up protection' : 'Restore pop-up protection'}
                 </button>
             )}

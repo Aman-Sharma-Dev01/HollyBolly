@@ -108,5 +108,5 @@ PlayerFrame.propTypes = {
     playing: PropTypes.bool,
     overlay: PropTypes.node,
     tools: PropTypes.node,
-    reloadKey: PropTypes.number,
+    reloadKey: PropTypes.oneOfType([PropTypes.number, PropTypes.string]),
 };
