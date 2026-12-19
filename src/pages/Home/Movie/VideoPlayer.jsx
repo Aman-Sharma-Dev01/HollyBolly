@@ -7,9 +7,9 @@ const SOURCES = [
   { name: 'Server 2 (VidNest)', url: (id) => `https://vidnest.fun/movie/${id}` },
   { name: 'Server 3 (VidSrc RU)', url: (id) => `https://vidsrc-embed.ru/embed/movie/${id}?autoPlay=true` },
   { name: 'Server 4 (Super)', url: (id) => `https://multiembed.mov/?video_id=${id}&tmdb=1&autoPlay=true` },
- { name: 'Server 5 (Cineverse)', url: (id) => `https://cinemerge.stream/v/vidlink/${id}` },
-  { name: 'Server 6 (StreamHub)', url: (id) => `https://streamhub.live/movie/${id}` },
-  { name: 'Server 7 (MyFreeToons)', url: (id) => `https://myfreetoons.net/embed/movie/${id}?width=100%&height=auto` },
+  { name: 'Server 5 (EmbedWave)', url: (id) => `https://embedwave.cc/embed/movie/${id}` },
+  { name: 'Server 6 (CineSrc)', url: (id) => `https://cinesrc.st/embed/movie/${id}` },
+  { name: 'Server 7 (VidRock)', url: (id) => `https://vidrock.net/movie/${id}` },
 ];
 
 const VideoPlayer = ({ movieId }) => {

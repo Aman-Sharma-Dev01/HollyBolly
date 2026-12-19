@@ -7,9 +7,9 @@ const SOURCES = [
   { name: 'Server 2 (VidNest)', url: (id, s, e) => `https://vidnest.fun/tv/${id}/${s}/${e}` },
   { name: 'Server 3 (VidSrc RU)', url: (id, s, e) => `https://vidsrc-embed.ru/embed/tv/${id}/${s}/${e}` },
   { name: 'Server 4 (Super)', url: (id, s, e) => `https://multiembed.mov/?video_id=${id}&tmdb=1&s=${s}&e=${e}` },
-  { name: 'Server 5 (Cineverse)', url: (id, s, e) => `https://cinemerge.stream/v/vidlink/${id}${s ? `/${s}/${e}` : ''}` },
-  { name: 'Server 6 (StreamHub)', url: (id, s, e) => `https://streamhub.live/tv/${id}/${s}/${e}` },
-  { name: 'Server 7 (MyFreeToons)', url: (id, s, e) => `https://myfreetoons.net/embed/series/${id}/${s}/${e}` }
+  { name: 'Server 5 (EmbedWave)', url: (id, s, e) => `https://embedwave.cc/embed/tv/${id}/${s}/${e}` },
+  { name: 'Server 6 (CineSrc)', url: (id, s, e) => `https://cinesrc.st/embed/tv/${id}?s=${s}&e=${e}` },
+  { name: 'Server 7 (VidRock)', url: (id, s, e) => `https://vidrock.net/tv/${id}/${s}/${e}` },
 ];
 
 const VideoPlayer = ({ tvId, season = 1, episode = 1 }) => {
