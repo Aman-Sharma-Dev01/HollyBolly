@@ -2,24 +2,14 @@ import { memo, useState, useEffect } from 'react';
 import PropTypes from 'prop-types';
 import { FaServer } from 'react-icons/fa';
 
-// Helper to ensure consistent protocol handling across quirky embed hosts
-const normalizeUrl = (base, id) => {
-  // Strip trailing slash from base, then inject id cleanly
-  const normalizedBase = base.replace(/\/$/, '');
-  
-  // Some providers expect strictly lowercased IDs; others are case-sensitive.
-  // We'll preserve casing unless we detect known "sluggy" patterns.
-  return `${normalizedBase}/${String(id).toLowerCase()}`;
-};
-
 const SOURCES = [
-  { name: 'Server 1 (VidLink)', url: (id) => `https://vidlink.pro/movie/${normalizeUrl('', id)}?primaryColor=c45454&secondaryColor=a2a2a2&iconColor=eefdec&poster=true&title=true&nextbutton=false&player=jw&autoplay=false` },
-  { name: 'Server 2 (VidNest)', url: (id) => `https://vidnest.fun/movie/${normalizeUrl('', id)}` },
-  { name: 'Server 3 (VidSrc RU)', url: (id) => `https://vidsrc-embed.ru/embed/movie/${normalizeUrl('', id)}?autoPlay=true` },
-  { name: 'Server 4 (Super)', url: (id) => `https://multiembed.mov/?video_id=${normalizeUrl('', id)}&tmdb=1&autoPlay=true` },
-  { name: 'Server 5 (Cineverse)', url: (id) => `https://cinemerge.stream/v/vidlink/${normalizeUrl('v', id)}`, }, // Explicitly targets the /v/ slug pattern
-  { name: 'Server 6 (StreamHub)', url: (id) => `https://streamhub.live/movie/${normalizeUrl('', id)}` },
-  { name: 'Server 7 (MyFreeToons)', url: (id) => `https://myfreetoons.net/embed/movie/${normalizeUrl('', id)}?width=100%&height=auto` }, // Forces immediate dimension awareness
+  { name: 'Server 1 (VidLink)', url: (id) => `https://vidlink.pro/movie/${id}?primaryColor=c45454&secondaryColor=a2a2a2&iconColor=eefdec&poster=true&title=true&nextbutton=false&player=jw&autoplay=false` },
+  { name: 'Server 2 (VidNest)', url: (id) => `https://vidnest.fun/movie/${id}` },
+  { name: 'Server 3 (VidSrc RU)', url: (id) => `https://vidsrc-embed.ru/embed/movie/${id}?autoPlay=true` },
+  { name: 'Server 4 (Super)', url: (id) => `https://multiembed.mov/?video_id=${id}&tmdb=1&autoPlay=true` },
+  { name: 'Server 5 (Cineverse)', url: (id) => `https://cinemerge.stream/v/vidlink/${id}/index.html` }, // Force index.html to resolve DNS cleanly
+  { name: 'Server 6 (StreamHub)', url: (id) => `https://streamhub.live/movie/${id}` },
+  { name: 'Server 7 (MyFreeToons)', url: (id) => `https://myfreetoons.net/embed/movie/${id}?width=100%&height=auto` },
 ];
 
 const VideoPlayer = ({ movieId }) => {
