@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react';
 import { BrowserRouter as Router, Route, Routes } from 'react-router-dom';
 import { Analytics } from '@vercel/analytics/react';
 import { SpeedInsights } from '@vercel/speed-insights/react';
@@ -11,10 +12,17 @@ import TvDetails from './pages/Home/TV/TvDetails';
 import WatchlistPage from './pages/Home/WatchlistPage';
 import PersonPage from './pages/Home/Person/PersonPage';
 
+const Party = lazy(() => import('./pages/Home/party/Party'));
+
 function App() {
   return (
     <Router>
       <Routes>
+        <Route path="/party/:code?" element={
+          <Suspense fallback={<p className="p-6 text-white">Opening watch party…</p>}>
+            <Party />
+          </Suspense>
+        } />
         <Route element={<ParentComponent />}>
           <Route index element={<HomePage />} />
           <Route path="/movies" element={<Movie />} />

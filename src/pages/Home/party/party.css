@@ -1,0 +1,36 @@
+.watch-party {
+    background: radial-gradient(ellipse at top left, #27121d, transparent 45%), #070a11;
+    font-size: 14px;
+}
+.watch-party .panel {
+    background: #10141e;
+    border: 1px solid #ffffff14;
+    padding: 1rem;
+    border-radius: 1rem;
+}
+.watch-party p {
+    color: #aab4c6;
+    font-size: 13px;
+}
+.watch-party button {
+    background: #ffffff0f;
+    padding: .55rem .75rem;
+    border-radius: .6rem;
+    font-weight: 600;
+    font-size: 12px;
+}
+.watch-party button.primary { background: #dc2626; }
+.watch-party button:enabled:hover { background: #be123c; }
+.watch-party button:disabled { opacity: .45; cursor: default; }
+.watch-party input:not([type="range"]) {
+    background: #080b12;
+    color: white;
+    border: 1px solid #ffffff20;
+    min-width: 0;
+    width: 100%;
+    border-radius: .6rem;
+    padding: .6rem;
+}
+.watch-party input[type="number"] { max-width: 5rem; }
+.watch-party :focus-visible { outline: 2px solid #fb7185; }
+.watch-party [role="alert"] { color: #fda4af; }

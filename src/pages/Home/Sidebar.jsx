@@ -7,7 +7,7 @@ import {
   BiTv,
   BiBookmark
 } from 'react-icons/bi';
-import { FaPlay } from 'react-icons/fa';
+import { FaPlay, FaUsers } from 'react-icons/fa';
 import { GENRES, SPECIAL_CATEGORIES } from './tmdb';
 
 const NAV_ITEMS = [
@@ -16,6 +16,7 @@ const NAV_ITEMS = [
   { id: 'movies', icon: BiMoviePlay, label: 'Movies' },
   { id: 'series', icon: BiTv, label: 'TV Shows' },
   { id: 'watchlist', icon: BiBookmark, label: 'Watchlist' },
+  { id: 'party', icon: FaUsers, label: 'Watch party' },
 ];
 
 function Sidebar({ activePage, onNavigate, selectedGenreId, onGenreSelect }) {

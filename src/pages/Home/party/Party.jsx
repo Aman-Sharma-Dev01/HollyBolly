@@ -1,0 +1,170 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Link, useLocation, useParams } from 'react-router-dom';
+import PartyPlayer from './PartyPlayer';
+import MediaPicker from './MediaPicker';
+import { MAX_PEOPLE, openRoom } from './room';
+import './party.css';
+
+export default function Party() {
+    const { code } = useParams();
+    const initial = useLocation().state?.media;
+    const session = useRef(null);
+    const messages = useRef(null);
+    const [state, setState] = useState(null);
+    const [chat, setChat] = useState([]);
+    const [error, setError] = useState('');
+    const [connecting, setConnecting] = useState(false);
+    const [copied, setCopied] = useState('');
+    const [join, setJoin] = useState(code || '');
+    const dispatch = useCallback(data => session.current?.dispatch(data), []);
+
+    const leave = useCallback((reason = '') => {
+        session.current?.stop();
+        session.current = null;
+        setConnecting(false);
+        setState(null);
+        setChat([]);
+        setError(reason);
+        setCopied('');
+    }, []);
+
+    useEffect(() => {
+        const exit = () => leave('You left the party.');
+        window.addEventListener('pagehide', exit);
+        return () => {
+            window.removeEventListener('pagehide', exit);
+            session.current?.stop();
+        };
+    }, [leave]);
+
+    useEffect(() => {
+        if (messages.current) messages.current.scrollTop = messages.current.scrollHeight;
+    }, [chat]);
+
+    function start(e) {
+        e.preventDefault();
+        const name = new FormData(e.currentTarget).get('name').trim();
+        if (!name) return setError('Enter a display name.');
+        const create = initial && !join.trim();
+        const room = create ? '' : join.trim().replace(/^.*\/party\//, '').split(/[?#/]/)[0].toLowerCase();
+        if (!create && !/^[a-f0-9]{16}$/.test(room)) return setError('Enter a valid room code or invite link.');
+        setError('');
+        setConnecting(true);
+        try {
+            session.current = openRoom({ code: room, name, media: initial }, packet => {
+                if (packet.type === 'chat') {
+                    setChat(items => [...items.slice(-79), packet]);
+                } else {
+                    setConnecting(false);
+                    setState({ ...packet, at: performance.now() });
+                }
+            }, leave);
+        } catch {
+            leave('Could not start a party. Try a browser with WebRTC support.');
+        }
+    }
+
+    const invite = state && window.location.origin + '/party/' + state.room;
+    const me = state?.people.find(person => person.id === session.current?.id);
+    const host = me?.role === 'host';
+    const canControl = host || me?.role === 'admin';
+    const media = state?.media;
+
+    return (
+        <main className="watch-party min-h-screen text-white p-4 md:p-8">
+            <div className="max-w-7xl mx-auto">
+                <header className="flex justify-between items-center gap-2 mb-6">
+                    <Link to="/" className="text-xl font-black">Holly<span className="text-red-500">Bolly</span></Link>
+                    {state ? <button onClick={() => leave(host ? 'Party ended.' : 'You left the party.')}>
+                        {host ? 'End party' : 'Leave party'}
+                    </button> : <Link to="/search">Browse titles</Link>}
+                </header>
+                {!state ? (
+                    <form className="panel mx-auto mt-12 max-w-md space-y-4" onSubmit={start}>
+                        <h1 className="text-2xl font-bold">Watch party</h1>
+                        <p>Watch with up to {MAX_PEOPLE - 1} friends. Each person streams locally from CineSrc.</p>
+                        <input name="name" required maxLength={24} placeholder="Your display name" aria-label="Your display name" />
+                        {initial && <button className="primary w-full" disabled={connecting || !!join.trim()}>
+                            Create party · {initial.title}
+                        </button>}
+                        <input value={join} onChange={e => setJoin(e.target.value)}
+                            onKeyDown={e => {
+                                if (e.key === 'Enter' && join.trim()) {
+                                    e.preventDefault();
+                                    e.currentTarget.form.requestSubmit();
+                                }
+                            }}
+                            placeholder="Room code or invite link" aria-label="Room code or invite link" />
+                        <button disabled={connecting || !join.trim()} className="w-full">Join party</button>
+                        {!initial && <p>To host, open a movie or episode and select Watch party.</p>}
+                        <p>Share the invite only with friends you trust. Direct connections can reveal your IP address to other participants.</p>
+                        {connecting && <button type="button" onClick={() => leave()}>Connecting… Cancel</button>}
+                        {error && <p role="alert">{error}</p>}
+                    </form>
+                ) : (
+                    <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
+                        <section className="space-y-4 min-w-0">
+                            <p className="text-xs uppercase tracking-widest">Watch party · {me?.role} · CineSrc</p>
+                            <h1 className="text-2xl font-bold break-words">{media.title}
+                                {media.type === 'tv' && ` · S${media.season} E${media.episode}`}
+                            </h1>
+                            <PartyPlayer key={state.revision} state={state} canControl={canControl} dispatch={dispatch} />
+                            <p>{canControl ? 'Your playback changes apply to everyone.' : 'The host and admins control playback.'}
+                                {' '}If playback stalls, select Resync. Volume and fullscreen are personal.</p>
+                            {canControl && <MediaPicker key={state.revision} media={media} onPick={media => dispatch({ type: 'media', media })} />}
+                        </section>
+                        <aside className="space-y-4 min-w-0">
+                            <section className="panel space-y-3">
+                                <h2 className="font-bold">In the room · {state.people.length}/{MAX_PEOPLE}</h2>
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <code className="select-all">{state.room}</code>
+                                    <button onClick={async () => {
+                                        try { await navigator.clipboard.writeText(invite); setCopied('Copied'); }
+                                        catch { setCopied(invite); }
+                                    }}>Copy invite</button>
+                                </div>
+                                {copied && <p role="status" className="select-all break-all">{copied}</p>}
+                                {host && <button onClick={() => dispatch({ type: 'lock' })}>
+                                    {state.locked ? 'Unlock party' : 'Lock party'}
+                                </button>}
+                                {state.locked && <p>Locked to new participants.</p>}
+                                {state.people.map(person => (
+                                    <div key={person.id} className="flex flex-wrap items-center gap-2 border-t border-white/10 pt-2">
+                                        <span className="break-all">{person.name}{person === me && ' (you)'}</span>
+                                        <span className="text-red-300 text-xs">{person.role}</span>
+                                        {host && person !== me && <div className="flex gap-2 w-full">
+                                            <button onClick={() => dispatch({ type: 'role', id: person.id })}>
+                                                {person.role === 'admin' ? 'Revoke admin' : 'Make admin'}
+                                            </button>
+                                            <button onClick={() => dispatch({ type: 'remove', id: person.id })}>Remove</button>
+                                        </div>}
+                                    </div>
+                                ))}
+                                {host && <p>Keep this tab open. Leaving ends the party.</p>}
+                            </section>
+                            <section className="panel space-y-3">
+                                <h2 className="font-bold">Party chat</h2>
+                                <div ref={messages} role="log" className="h-40 overflow-auto space-y-2">
+                                    {chat.map((item, index) => <div key={index} className="break-words">
+                                        <strong className="text-red-300">{item.name} </strong>{item.text}
+                                    </div>)}
+                                </div>
+                                <div className="flex gap-1">
+                                    {['❤️', '😂', '😮', '👏'].map(text => <button key={text} onClick={() => dispatch({ type: 'chat', text })}>{text}</button>)}
+                                </div>
+                                <form className="flex gap-2" onSubmit={e => {
+                                    e.preventDefault();
+                                    dispatch({ type: 'chat', text: new FormData(e.currentTarget).get('text') });
+                                    e.currentTarget.reset();
+                                }}>
+                                    <input aria-label="Message" name="text" maxLength={300} required placeholder="Message" />
+                                    <button className="primary">Send</button>
+                                </form>
+                            </section>
+                        </aside>
+                    </div>
+                )}
+            </div>
+        </main>
+    );
+}

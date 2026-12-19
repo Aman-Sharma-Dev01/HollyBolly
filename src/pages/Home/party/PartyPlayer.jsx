@@ -1,0 +1,146 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import PropTypes from 'prop-types';
+import PlayerFrame from '../PlayerFrame';
+import { VIDEO_SOURCES } from '../videoSources';
+import { position } from './room';
+
+const source = VIDEO_SOURCES.find(item => item.name === 'CineSrc');
+const origin = new URL(source.movie(1)).origin;
+const format = seconds => {
+    const n = Math.floor(seconds);
+    return Math.floor(n / 60) + ':' + String(n % 60).padStart(2, '0');
+};
+
+export default function PartyPlayer({ state, canControl, dispatch }) {
+    const { media, revision, playing } = state;
+    const frame = useRef(null);
+    const clock = useRef(state);
+    const current = useRef(0);
+    const [time, setTime] = useState(0);
+    const [duration, setDuration] = useState(0);
+    const [volume, setVolume] = useState(0.8);
+    const [ready, setReady] = useState(false);
+    const [problem, setProblem] = useState('');
+    const [protectedMode, setProtectedMode] = useState(true);
+    const [attempt, setAttempt] = useState(0);
+    const [draft, setDraft] = useState(null);
+    const url = new URL(source[media.type](media.id, media.season, media.episode));
+    const options = { controls: false, autoplay: false, autonext: false, autoskip: false, continueprompt: false, t: 0 };
+    for (const [key, value] of Object.entries(options)) url.searchParams.set(key, value);
+
+    const send = useCallback((command, ...args) => {
+        frame.current?.contentWindow?.postMessage({ type: 'cinesrc:command', command, args }, origin);
+    }, []);
+
+    const align = useCallback((force = false) => {
+        const target = position(clock.current);
+        if (force || Math.abs(target - current.current) > (clock.current.playing ? 2 : 0.5)) {
+            send('seek', target);
+        }
+        send(clock.current.playing ? 'play' : 'pause');
+    }, [send]);
+
+    useEffect(() => {
+        clock.current = state;
+        if (ready) align();
+    }, [state, ready, align]);
+
+    useEffect(() => {
+        if (ready) send('setVolume', volume);
+    }, [ready, send, volume]);
+
+    useEffect(() => {
+        const timeout = ready ? null : setTimeout(() => setProblem('Player unavailable. Try reloading.'), 20000);
+        function receive(event) {
+            if (event.origin !== origin || event.source !== frame.current?.contentWindow) return;
+            const { type, currentTime, duration, result, command } = event.data || {};
+            if (type === 'cinesrc:error') {
+                setProblem('Stream unavailable. Try reloading or changing the title.');
+                return;
+            }
+            if (type === 'cinesrc:ready') send('getDuration');
+            if (['cinesrc:ready', 'cinesrc:loadedmetadata', 'cinesrc:timeupdate', 'cinesrc:play'].includes(type)) {
+                clearTimeout(timeout);
+                setReady(true);
+                setProblem('');
+            }
+            const length = type === 'cinesrc:response' && command === 'getDuration' ? result : duration;
+            if (Number.isFinite(length) && length > 0) setDuration(length);
+            if (Number.isFinite(currentTime) && currentTime >= 0) {
+                current.current = currentTime;
+                setTime(currentTime);
+            }
+            if (type === 'cinesrc:loadedmetadata') align(true);
+            if (type === 'cinesrc:play' && !clock.current.playing) send('pause');
+            if (type === 'cinesrc:ended' && clock.current.playing && canControl) {
+                dispatch({ type: 'playback', revision, playing: false, time: 0 });
+            }
+        }
+        window.addEventListener('message', receive);
+        return () => {
+            clearTimeout(timeout);
+            window.removeEventListener('message', receive);
+        };
+    }, [attempt, align, canControl, dispatch, ready, revision, send]);
+
+    function control(nextTime, nextPlaying = playing) {
+        if (!canControl) return;
+        dispatch({ type: 'playback', revision, playing: nextPlaying,
+            time: Math.max(0, Math.min(duration || 86400, nextTime)) });
+    }
+
+    function seek(e) {
+        if (draft !== null) control(Number(e.currentTarget.value));
+        setDraft(null);
+    }
+
+    function reload() {
+        setAttempt(value => value + 1);
+        setReady(false);
+        setProblem('');
+        setDuration(0);
+        setTime(0);
+        current.current = 0;
+    }
+
+    return (
+        <PlayerFrame key={attempt} frameRef={frame} src={url.href} title={media.title} protectedMode={protectedMode}>
+            <div className="w-full flex gap-2 items-center tabular-nums">
+                <span>{format(draft ?? time)}</span>
+                <input type="range" className="min-w-0 flex-1 accent-red-500" aria-label="Party timeline"
+                    disabled={!canControl || !duration} max={duration || 1} step="0.1" value={draft ?? time}
+                    onChange={e => setDraft(Number(e.target.value))} onPointerUp={seek} onKeyUp={seek}
+                    onPointerCancel={() => setDraft(null)} onBlur={() => setDraft(null)} />
+                <span>{format(duration)}</span>
+            </div>
+            {canControl ? <>
+                <button disabled={!ready} onClick={() => control(time - 10)}>−10s</button>
+                <button className="primary" disabled={!ready} onClick={() => control(time, !playing)}>
+                    {playing ? 'Pause' : 'Play'}
+                </button>
+                <button disabled={!ready} onClick={() => control(time + 10)}>+10s</button>
+            </> : <span>{playing ? 'Playing together' : 'Party paused'}</span>}
+            <label className="flex items-center gap-1">Volume
+                <input aria-label="Personal volume" type="range" min="0" max="1" step="0.05" value={volume}
+                    className="w-20 accent-red-500" onChange={e => {
+                        setVolume(Number(e.target.value));
+                        send('setMuted', false);
+                    }} />
+            </label>
+            <button onClick={() => { send('setMuted', false); align(true); }}>Resync</button>
+            <button onClick={reload}>Reload</button>
+            {(problem || !protectedMode) && (
+                <button onClick={() => { setProtectedMode(!protectedMode); reload(); }}>
+                    {protectedMode ? 'Retry without pop-up protection' : 'Restore pop-up protection'}
+                </button>
+            )}
+            {(problem || !ready) && <span role="status">{problem || 'Connecting to CineSrc…'}</span>}
+        </PlayerFrame>
+    );
+}
+
+PartyPlayer.propTypes = {
+    state: PropTypes.object.isRequired,
+    canControl: PropTypes.bool.isRequired,
+    dispatch: PropTypes.func.isRequired,
+};
