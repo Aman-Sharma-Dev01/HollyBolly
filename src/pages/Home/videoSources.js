@@ -6,11 +6,7 @@ const pathSource = (name, base) => ({
 
 const vidLinkOptions = 'primaryColor=c45454&secondaryColor=a2a2a2&iconColor=eefdec&poster=true&title=true&nextbutton=false&player=jw&autoplay=false';
 
-export const DEFAULT_SOURCE = {
-    ...pathSource('EmbedWave', 'https://embedwave.cc/embed'),
-    // EmbedWave's own selector and badge overlap the Multi HD player on phones.
-    mobile: pathSource('Multi HD (Nxsha)', 'https://nxsha.space/embed'),
-};
+export const DEFAULT_SOURCE = pathSource('EmbedWave', 'https://embedwave.cc/embed');
 
 export const VIDEO_SOURCES = [
     {

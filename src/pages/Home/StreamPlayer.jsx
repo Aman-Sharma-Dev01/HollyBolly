@@ -5,7 +5,7 @@ import { FaUsers } from 'react-icons/fa';
 import { DEFAULT_SOURCE, VIDEO_SOURCES } from './videoSources';
 import PlayerFrame from './PlayerFrame';
 
-// Keep the same embed when a phone rotates to landscape.
+// Keep the compact controls when a phone rotates to landscape.
 const phoneLayout = '(max-width: 639px), (pointer: coarse) and (max-height: 639px)';
 
 export default function StreamPlayer({ media }) {
@@ -13,7 +13,6 @@ export default function StreamPlayer({ media }) {
     const [protectedMode, setProtectedMode] = useState(true);
     const [compact, setCompact] = useState(() => window.matchMedia(phoneLayout).matches);
     const { id, type, season, episode, title } = media;
-    const provider = compact && source.mobile ? source.mobile : source;
 
     useEffect(() => {
         const query = window.matchMedia(phoneLayout);
@@ -33,7 +32,7 @@ export default function StreamPlayer({ media }) {
             <select className="min-w-0 flex-1 rounded-lg bg-gray-900 text-white text-base h-11 px-2"
                 value={source.name} onChange={e => selectSource(VIDEO_SOURCES.find(item => item.name === e.target.value))}>
                 {VIDEO_SOURCES.map((src, idx) => (
-                    <option key={src.name} value={src.name}>{idx + 1} · {src.mobile?.name ?? src.name}</option>
+                    <option key={src.name} value={src.name}>{idx + 1} · {src.name}</option>
                 ))}
             </select>
         </label>
@@ -65,7 +64,7 @@ export default function StreamPlayer({ media }) {
                     </button>
                 ))}
             </div>}
-            <PlayerFrame mobileHeader={mobileHeader} src={provider[type](id, season, episode)}
+            <PlayerFrame mobileHeader={mobileHeader} src={source[type](id, season, episode)}
                 title={title || 'Video stream'} protectedMode={protectedMode} />
         </div>
     );
