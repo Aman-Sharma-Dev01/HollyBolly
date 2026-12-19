@@ -1,0 +1,27 @@
+[build]
+  command = "npm run build"
+  publish = "dist"
+
+[build.environment]
+  # These VITE_ variables are intentionally inlined into the client bundle by Vite
+  # (TMDB is called from the browser), so they are not secrets in the build output.
+  SECRETS_SCAN_OMIT_KEYS = "VITE_BASE_URL,VITE_TMDB_API"
+
+# SPA fallback: existing static files (sw.js, manifest.json, images, etc.) are served as-is.
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
+
+[[headers]]
+  for = "/sw.js"
+  [headers.values]
+    Service-Worker-Allowed = "/"
+    Content-Type = "application/javascript"
+    Cache-Control = "no-cache, no-store, must-revalidate"
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    Permissions-Policy = "fullscreen=*, picture-in-picture=*, autoplay=*, encrypted-media=*, screen-wake-lock=*"
+    Feature-Policy = "fullscreen *; picture-in-picture *; autoplay *; encrypted-media *"
