@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { Outlet, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { BiUpArrowAlt, BiHomeAlt, BiMoviePlay, BiTv, BiSearch, BiBookmark } from 'react-icons/bi';
+import { BiUpArrowAlt, BiHomeAlt, BiMoviePlay, BiTv, BiSearch, BiBookmark, BiGroup } from 'react-icons/bi';
 import Sidebar from './Sidebar';
 import { buildBrowsePath, getCategoryBySlug } from './urlFilters';
 
@@ -151,6 +151,7 @@ function ParentComponent() {
           { id: 'movies', icon: BiMoviePlay, label: 'Movies'  },
           { id: 'series', icon: BiTv,        label: 'TV'      },
           { id: 'search', icon: BiSearch,    label: 'Search'  },
+          { id: 'party', icon: BiGroup, label: 'Join party' },
           { id: 'watchlist', icon: BiBookmark, label: 'Watchlist' },
         ].map(({ id, icon: Icon, label }) => {
           const isActive = activePage === id;
@@ -158,12 +159,12 @@ function ParentComponent() {
             <button
               key={id}
               onClick={() => handleNavigation(id)}
-              className={`flex flex-col items-center gap-0.5 px-3 py-1.5 rounded-xl transition-colors ${
+              className={`flex flex-1 min-w-0 flex-col items-center gap-0.5 py-1.5 rounded-xl transition-colors ${
                 isActive ? 'text-red-400' : 'text-gray-500 hover:text-gray-300'
               }`}
             >
               <Icon className="text-2xl" />
-              <span className="text-[10px] font-medium">{label}</span>
+              <span className="text-[clamp(9px,2.65vw,10px)] whitespace-nowrap font-medium">{label}</span>
             </button>
           );
         })}

@@ -4,7 +4,8 @@ import PlayerFrame from '../PlayerFrame';
 import { VIDEO_SOURCES } from '../videoSources';
 import { position } from './room';
 import { FaMicrophone, FaMicrophoneSlash, FaVideo, FaVideoSlash, FaRedo, FaSync } from 'react-icons/fa';
-import CallTile from './CallTile';
+import CallTile, { VoiceControls } from './CallTile';
+import PartySubtitles from './PartySubtitles';
 
 const source = VIDEO_SOURCES.find(item => item.name === 'CineSrc');
 const origin = new URL(source.movie(1)).origin;
@@ -16,6 +17,8 @@ const format = seconds => {
 export default function PartyPlayer({ state, canControl, dispatch, call, friend }) {
     const { media, revision, playing } = state;
     const frame = useRef(null);
+    const subtitleDialog = useRef(null);
+    const [captions, setCaptions] = useState(false);
     const clock = useRef(state);
     const current = useRef(0);
     const [time, setTime] = useState(0);
@@ -26,6 +29,7 @@ export default function PartyPlayer({ state, canControl, dispatch, call, friend 
     const [protectedMode, setProtectedMode] = useState(true);
     const [attempt, setAttempt] = useState(0);
     const [draft, setDraft] = useState(null);
+    const [videoHidden, setVideoHidden] = useState(false);
     const url = new URL(source[media.type](media.id, media.season, media.episode));
     const options = { controls: false, autoplay: false, autonext: false, autoskip: false, continueprompt: false, t: 0 };
     for (const [key, value] of Object.entries(options)) url.searchParams.set(key, value);
@@ -121,19 +125,26 @@ export default function PartyPlayer({ state, canControl, dispatch, call, friend 
         })}
         <button className="ml-auto" aria-label="Resync" title="Resync" onClick={() => { send('setMuted', false); align(true); }}><FaSync /></button>
         <button aria-label="Reload player" title="Reload player" onClick={reload}><FaRedo /></button>
+        {friend && (call.remote.audio || videoHidden) && <div className="friend-tools">
+            {call.remote.audio && <VoiceControls remote={call.remote} name={friend.name} />}
+            {videoHidden && call.remote.video && <button onClick={() => setVideoHidden(false)}>Show video</button>}
+        </div>}
         {call.error && <button className="call-error" onClick={call.dismiss}>{call.error} ×</button>}
     </>;
 
     return (
-        <PlayerFrame key={attempt} frameRef={frame} src={url.href} title={media.title} protectedMode={protectedMode}
+        <PlayerFrame reloadKey={attempt} frameRef={frame} src={url.href} title={media.title} protectedMode={protectedMode}
             playing={playing && ready && !problem && !call.error && draft === null}
-            tools={tools} overlay={friend && <>
-                {(call.local.audio === 'live' || call.local.video === 'live') &&
+            tools={tools} overlay={<>
+                <PartySubtitles media={media} time={time} dialog={subtitleDialog}
+                    enabled={captions} setEnabled={setCaptions} />
+                {friend && (call.local.audio === 'live' || call.local.video === 'live') &&
                     <span className="sharing-indicator" role="status">
                         {call.local.audio === 'live' && <FaMicrophone aria-label="Microphone on" />}
                         {call.local.video === 'live' && <FaVideo aria-label="Camera on" />}
                     </span>}
-                {(call.remote.video || call.remote.audio) && <CallTile remote={call.remote} name={friend.name} />}
+                {friend && call.remote.video && <CallTile remote={call.remote} name={friend.name}
+                    hidden={videoHidden} onHide={() => setVideoHidden(true)} />}
             </>}>
             <div className="w-full flex gap-2 items-center tabular-nums">
                 <span>{format(draft ?? time)}</span>
@@ -158,6 +169,9 @@ export default function PartyPlayer({ state, canControl, dispatch, call, friend 
                         send('setMuted', false);
                     }} />
             </label>
+            <button type="button" title="Subtitles" aria-label="Subtitles" aria-haspopup="dialog"
+                aria-pressed={captions} className={captions ? 'primary' : ''}
+                onClick={() => subtitleDialog.current.showModal()}>CC</button>
             {(problem || !protectedMode) && (
                 <button onClick={() => { setProtectedMode(!protectedMode); reload(); }}>
                     {protectedMode ? 'Retry without pop-up protection' : 'Restore pop-up protection'}

@@ -84,13 +84,13 @@ export default function Party() {
                 </header>
                 {!state ? (
                     <form className="panel mx-auto mt-12 max-w-md space-y-4" onSubmit={start}>
-                        <h1 className="text-2xl font-bold">Watch party</h1>
+                        <h1 className="text-2xl font-bold">{initial ? 'Watch party' : 'Join party'}</h1>
                         <p>Watch with up to {MAX_PEOPLE - 1} friends. Each person streams locally from CineSrc.</p>
                         <input name="name" required maxLength={24} placeholder="Your display name" aria-label="Your display name" />
                         {initial && <button className="primary w-full" disabled={connecting || !!join.trim()}>
                             Create party · {initial.title}
                         </button>}
-                        <input value={join} onChange={e => setJoin(e.target.value)}
+                        <input value={join} onChange={e => setJoin(e.target.value)} autoCapitalize="none" spellCheck={false}
                             onKeyDown={e => {
                                 if (e.key === 'Enter' && join.trim()) {
                                     e.preventDefault();
@@ -98,7 +98,7 @@ export default function Party() {
                                 }
                             }}
                             placeholder="Room code or invite link" aria-label="Room code or invite link" />
-                        <button disabled={connecting || !join.trim()} className="w-full">Join party</button>
+                        <button disabled={connecting || !join.trim()} className="primary w-full">Join party</button>
                         {!initial && <p>To host, open a movie or episode and select Watch party.</p>}
                         <p>Share the invite only with friends you trust. Direct connections can reveal your IP address to other participants.</p>
                         {connecting && <button type="button" onClick={() => leave()}>Connecting… Cancel</button>}
@@ -113,7 +113,7 @@ export default function Party() {
                             </h1>
                             <PartyPlayer key={state.revision} state={state} canControl={canControl} dispatch={dispatch}
                                 call={call} friend={friend} />
-                            <p>{friend ? 'Share your mic or camera with ' + friend.name + '. Drag their video anywhere. Headphones help prevent echo.'
+                            <p>{friend ? 'Tap the video to resize or hide it. Drag it past either side to hide it, then use Show video in the player controls to bring it back.'
                                 : 'Mic and camera are available when exactly two people are in the room.'}</p>
                             <p>{canControl ? 'Your playback changes apply to everyone.' : 'The host and admins control playback.'}
                                 {' '}If playback stalls, select Resync. Volume and fullscreen are personal.</p>
