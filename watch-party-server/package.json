@@ -1,0 +1,8 @@
+{
+  "name": "hollybolly-watch-party",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.9" },
+  "scripts": { "start": "node --env-file-if-exists=.env server.mjs" },
+  "dependencies": { "ws": "^8.18.3" }
+}

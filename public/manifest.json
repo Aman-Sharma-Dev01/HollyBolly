@@ -6,6 +6,13 @@
   "display": "standalone",
   "background_color": "#000000",
   "theme_color": "#000000",
+  "shortcuts": [
+    {
+      "name": "LoadMovie watch party",
+      "short_name": "LoadMovie",
+      "url": "/party?mode=loadmovie"
+    }
+  ],
   "icons": [
     {
       "src": "/hollybolly.svg",

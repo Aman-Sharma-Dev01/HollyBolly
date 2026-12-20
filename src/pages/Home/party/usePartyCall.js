@@ -199,6 +199,7 @@ export function createPartyCall(channel, offerer, compatible) {
 
     return {
         setActive, receive, toggle,
+        reportError: message => update({ error: message }),
         close() {
             closed = true;
             setActive(false);

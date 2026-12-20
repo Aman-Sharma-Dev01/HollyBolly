@@ -1,15 +1,14 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import PropTypes from 'prop-types';
 import PlayerFrame from '../PlayerFrame';
-import { VIDEO_SOURCES } from '../videoSources';
+import { partySources } from './partySources';
 import { position } from './room';
 import { createPlaybackSync } from './playbackSync';
-import { FaMicrophone, FaMicrophoneSlash, FaVideo, FaVideoSlash, FaRedo, FaSync } from 'react-icons/fa';
-import CallTile, { VoiceControls } from './CallTile';
+import { FaRedo, FaSync } from 'react-icons/fa';
+import { PartyCallTools, PartyCallOverlay } from './PartyCallControls';
 import PartySubtitles from './PartySubtitles';
 
-const source = VIDEO_SOURCES.find(item => item.name === 'CineSrc');
-const origin = new URL(source.movie(1)).origin;
+
 const format = seconds => {
     const n = Math.floor(seconds);
     return Math.floor(n / 60) + ':' + String(n % 60).padStart(2, '0');
@@ -30,20 +29,25 @@ export default function PartyPlayer({ state, canControl, dispatch, call, friend 
     const [volume, setVolume] = useState(0.8);
     const [ready, setReady] = useState(false);
     const [problem, setProblem] = useState('');
-    const [unprotectedRevision, setUnprotectedRevision] = useState(null);
-    const protectedMode = unprotectedRevision !== revision;
+    const [selection, setSelection] = useState(null);
+    const sourceIndex = selection?.revision === revision ? selection.index : 0;
+    const source = partySources[sourceIndex];
+    const [unprotectedSrc, setUnprotectedSrc] = useState(null);
+    const progressed = useRef(false);
     const [attempt, setAttempt] = useState(0);
     const [draft, setDraft] = useState(null);
     const scrubbing = draft !== null;
     const [videoHidden, setVideoHidden] = useState(false);
     const [audioBlocked, setAudioBlocked] = useState(false);
-    const url = new URL(source[media.type](media.id, media.season, media.episode));
-    const options = { controls: false, autoplay: false, autonext: false, autoskip: false, continueprompt: false, t: 0 };
-    for (const [key, value] of Object.entries(options)) url.searchParams.set(key, value);
+    const url = new URL(source.url(media));
+    for (const [key, value] of Object.entries(source.options)) url.searchParams.set(key, value);
+    const origin = url.origin;
+    const protectedMode = unprotectedSrc !== revision + url.href;
 
     const send = useCallback((command, ...args) => {
-        frame.current?.contentWindow?.postMessage({ type: 'cinesrc:command', command, args }, origin);
-    }, []);
+        const message = source.command(command, ...args);
+        if (message) frame.current?.contentWindow?.postMessage(message, origin);
+    }, [source, origin]);
     const sync = useMemo(() => createPlaybackSync(send), [send]);
 
     const align = useCallback((force = false) => {
@@ -60,6 +64,7 @@ export default function PartyPlayer({ state, canControl, dispatch, call, friend 
     const resetPlayer = useCallback(() => {
         sync.reset();
         initialized.current = false;
+        progressed.current = false;
         timelineReady.current = false;
         pendingSeek.current = false;
         current.current = 0;
@@ -69,6 +74,18 @@ export default function PartyPlayer({ state, canControl, dispatch, call, friend 
         setDuration(0);
         setProblem('');
     }, [sync]);
+
+    const switchSource = useCallback(index => {
+        resetPlayer();
+        setUnprotectedSrc(null);
+        setSelection({ revision, index });
+    }, [resetPlayer, revision]);
+
+    const unavailable = useCallback(() => {
+        sync.interrupt();
+        if (sourceIndex + 1 < partySources.length) switchSource(sourceIndex + 1);
+        else setProblem('No stream responded. Try another source or reload.');
+    }, [sourceIndex, switchSource, sync]);
 
     // Keep the room, fullscreen container and call mounted across title changes.
     // Only the movie iframe and the selected subtitle track belong to a revision.
@@ -89,34 +106,51 @@ export default function PartyPlayer({ state, canControl, dispatch, call, friend 
     }, [state, ready, align, resetPlayer]);
 
     useEffect(() => {
-        document.addEventListener('visibilitychange', sync.interrupt);
+        function visibility() {
+            sync.interrupt();
+            if (!document.hidden && initialized.current && clock.current.playing) send('play');
+        }
+        document.addEventListener('visibilitychange', visibility);
         return () => {
-            document.removeEventListener('visibilitychange', sync.interrupt);
+            document.removeEventListener('visibilitychange', visibility);
             sync.interrupt();
         };
-    }, [sync]);
+    }, [sync, send]);
 
     useEffect(() => {
         if (ready) send('setVolume', volume);
     }, [ready, send, volume]);
 
     useEffect(() => {
-        const timeout = ready ? null : setTimeout(() => setProblem('Player unavailable. Try reloading.'), 20000);
+        // Some embeds announce readiness but never start the requested title.
+        // Only time out startup while visible, never an ordinary mid-movie stall.
+        if (problem || (ready && (!playing || progressed.current))) return;
+        let timer;
+        function arm() {
+            clearTimeout(timer);
+            if (!document.hidden) timer = setTimeout(() => {
+                if (!document.hidden && (!ready || !progressed.current)) unavailable();
+            }, ready ? 30000 : 20000);
+        }
+        arm();
+        document.addEventListener('visibilitychange', arm);
+        return () => {
+            clearTimeout(timer);
+            document.removeEventListener('visibilitychange', arm);
+        };
+    }, [attempt, playing, problem, ready, revision, unavailable]);
+
+    useEffect(() => {
         function receive(event) {
             if (event.origin !== origin || event.source !== frame.current?.contentWindow) return;
-            const { type, currentTime, duration: reportedDuration, result, command } = event.data || {};
-            if (type === 'cinesrc:error') {
-                sync.interrupt();
-                setProblem('Stream unavailable. Try reloading or changing the title.');
-                return;
-            }
+            const { type, currentTime, duration: reportedDuration, result, command } = source.event(event.data) || {};
+            if (type === 'cinesrc:error') return unavailable();
             if (['cinesrc:seeking', 'cinesrc:seeked', 'cinesrc:pause', 'cinesrc:ended',
                 'cinesrc:waiting', 'cinesrc:stalled', 'cinesrc:loadedmetadata'].includes(type)) {
                 sync.interrupt();
             }
             if (type === 'cinesrc:ready') send('getDuration');
             if (['cinesrc:ready', 'cinesrc:loadedmetadata', 'cinesrc:timeupdate', 'cinesrc:play'].includes(type)) {
-                clearTimeout(timeout);
                 setReady(true);
                 setProblem('');
             }
@@ -131,6 +165,10 @@ export default function PartyPlayer({ state, canControl, dispatch, call, friend 
                 }
             }
             if (Number.isFinite(currentTime) && currentTime >= 0) {
+                if (type === 'cinesrc:timeupdate' && currentTime > current.current &&
+                    currentTime - current.current < 4 && clock.current.playing) {
+                    progressed.current = true;
+                }
                 current.current = currentTime;
                 setTime(currentTime);
                 if (type === 'cinesrc:timeupdate' && ready && clock.current.playing && !scrubbing && !document.hidden) {
@@ -143,11 +181,8 @@ export default function PartyPlayer({ state, canControl, dispatch, call, friend 
             }
         }
         window.addEventListener('message', receive);
-        return () => {
-            clearTimeout(timeout);
-            window.removeEventListener('message', receive);
-        };
-    }, [attempt, canControl, dispatch, duration, ready, revision, scrubbing, send, sync]);
+        return () => window.removeEventListener('message', receive);
+    }, [attempt, canControl, dispatch, duration, ready, revision, scrubbing, send, sync, source, origin, unavailable]);
 
     function control(nextTime, nextPlaying = playing) {
         if (!canControl) return;
@@ -165,29 +200,11 @@ export default function PartyPlayer({ state, canControl, dispatch, call, friend 
         setAttempt(value => value + 1);
     }
 
-    const tools = <>
-        {friend && ['audio', 'video'].map(kind => {
-            const live = call.local[kind] === 'live';
-            const pending = call.local[kind] === 'pending';
-            const label = kind === 'audio' ? 'Mic' : 'Camera';
-            return (
-                <button key={kind} aria-pressed={live} aria-busy={pending}
-                    title={pending ? 'Cancel ' + label : label + ' for ' + friend.name}
-                    onClick={() => call.toggle(kind)}>
-                    {kind === 'audio' ? (live ? <FaMicrophone /> : <FaMicrophoneSlash />)
-                        : (live ? <FaVideo /> : <FaVideoSlash />)}
-                    {label + (pending ? '…' : live ? ' on' : ' off')}
-                </button>
-            );
-        })}
+    const tools = <PartyCallTools call={call} friend={friend} videoHidden={videoHidden} setVideoHidden={setVideoHidden}
+        setAudioBlocked={setAudioBlocked}>
         <button className="ml-auto" aria-label="Resync" title="Resync" onClick={() => { send('setMuted', false); align(true); }}><FaSync /></button>
         <button aria-label="Reload player" title="Reload player" onClick={reload}><FaRedo /></button>
-        {friend && <div className={call.remote.audio || (videoHidden && call.remote.video) ? 'friend-tools' : 'hidden'}>
-            <VoiceControls key={friend.id} remote={call.remote} name={friend.name} onBlocked={setAudioBlocked} />
-            {videoHidden && call.remote.video && <button onClick={() => setVideoHidden(false)}>Show video</button>}
-        </div>}
-        {call.error && <button className="call-error" onClick={call.dismiss}>{call.error} ×</button>}
-    </>;
+    </PartyCallTools>;
 
     return (
         <PlayerFrame reloadKey={`${revision}-${attempt}`} frameRef={frame} src={url.href} title={media.title} protectedMode={protectedMode}
@@ -195,15 +212,14 @@ export default function PartyPlayer({ state, canControl, dispatch, call, friend 
             tools={tools} overlay={<>
                 <PartySubtitles key={revision} media={media} time={time} dialog={subtitleDialog}
                     enabled={captions} setEnabled={setCaptions} />
-                {friend && (call.local.audio || call.local.video) &&
-                    <span className="sharing-indicator" role="status">
-                        {call.local.audio && <FaMicrophone aria-label="Microphone active or connecting" />}
-                        {call.local.video && <FaVideo aria-label="Camera active or connecting" />}
-                    </span>}
-                {friend && call.remote.video && <CallTile remote={call.remote} name={friend.name}
-                    hidden={videoHidden} onHide={() => setVideoHidden(true)} />}
+                <PartyCallOverlay call={call} friend={friend} videoHidden={videoHidden} setVideoHidden={setVideoHidden} />
             </>}>
             <div className="w-full flex gap-2 items-center tabular-nums">
+                <select aria-label="My playback source" value={sourceIndex}
+                    className="min-w-0 max-w-24 rounded-md bg-gray-900 p-1 text-white"
+                    onChange={e => switchSource(Number(e.target.value))}>
+                    {partySources.map((item, index) => <option key={item.name} value={index}>{item.name}</option>)}
+                </select>
                 <span>{format(draft ?? time)}</span>
                 <input type="range" className="min-w-0 flex-1 accent-red-500" aria-label="Party timeline"
                     disabled={!canControl || !duration} max={duration || 1} step="0.1" value={draft ?? time}
@@ -218,23 +234,23 @@ export default function PartyPlayer({ state, canControl, dispatch, call, friend 
                 </button>
                 <button disabled={!ready} onClick={() => control(time + 10)}>+10s</button>
             </> : <span>{playing ? 'Playing together' : 'Party paused'}</span>}
-            <label className="flex items-center gap-1 flex-1 min-w-0 justify-end">
+            {source.volume && <label className="flex items-center gap-1 flex-1 min-w-0 justify-end">
                 <span className="hidden sm:inline">Volume</span>
                 <input aria-label="Personal volume" type="range" min="0" max="1" step="0.05" value={volume}
                     className="w-full max-w-24 min-w-0 accent-red-500" onChange={e => {
                         setVolume(Number(e.target.value));
                         send('setMuted', false);
                     }} />
-            </label>
+            </label>}
             <button type="button" title="Subtitles" aria-label="Subtitles" aria-haspopup="dialog"
                 aria-pressed={captions} className={captions ? 'primary' : ''}
                 onClick={() => subtitleDialog.current.showModal()}>CC</button>
             {(problem || !protectedMode) && (
-                <button onClick={() => { setUnprotectedRevision(protectedMode ? revision : null); reload(); }}>
+                <button onClick={() => { setUnprotectedSrc(protectedMode ? revision + url.href : null); reload(); }}>
                     {protectedMode ? 'Retry without pop-up protection' : 'Restore pop-up protection'}
                 </button>
             )}
-            {(problem || !ready) && <span role="status">{problem || 'Connecting to CineSrc…'}</span>}
+            {(problem || !ready) && <span role="status">{problem || 'Connecting to ' + source.name + '…'}</span>}
         </PlayerFrame>
     );
 }

@@ -14,7 +14,7 @@ export default function PartySubtitles({ media, time, dialog, enabled, setEnable
     const lookup = useQuery({
         queryKey: ['party-subtitles', type, id, season, episode],
         queryFn: ({ signal }) => findSubtitles(media, signal),
-        enabled: search,
+        enabled: search && type !== 'local',
         retry: false,
         refetchOnWindowFocus: false,
     });
@@ -69,6 +69,7 @@ export default function PartySubtitles({ media, time, dialog, enabled, setEnable
                     <button onClick={() => setOffset(value => value + 0.5)}>Later</button>
                 </div>
             </>}
+            {type !== 'local' && <>
             {!search || lookup.isError ? (
                 <button className="w-full" onClick={() => search ? lookup.refetch() : setSearch(true)}>
                     {lookup.isError ? 'Retry subtitle search' : 'Find online subtitles'}
@@ -86,6 +87,7 @@ export default function PartySubtitles({ media, time, dialog, enabled, setEnable
                 ) : <p>No online tracks found for this title.</p>}
             {!search && <p>Online search looks up this title through TMDB and the Stremio OpenSubtitles add-on.</p>}
             {lookup.isError && <p role="alert">Online search unavailable. You can still open a local file.</p>}
+            </>}
             <label className="block">
                 Open a local file (.srt or .vtt)
                 <input className="block mt-1" type="file" accept=".srt,.vtt" onChange={e => {

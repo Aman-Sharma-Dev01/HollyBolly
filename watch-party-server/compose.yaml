@@ -1,0 +1,50 @@
+services:
+  rooms:
+    build: .
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      HOST_PASSWORD: ${HOST_PASSWORD:?Set HOST_PASSWORD}
+      TURN_SECRET: ${TURN_SECRET:?Set TURN_SECRET}
+      TURN_URLS: ${TURN_URLS:?Set TURN_URLS}
+      FRONTEND_ORIGINS: ${FRONTEND_ORIGINS:?Set FRONTEND_ORIGINS}
+      TRUST_PROXY: "1"
+
+  proxy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      PARTY_DOMAIN: ${PARTY_DOMAIN:?Set PARTY_DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+
+  relay:
+    image: coturn/coturn:4.19.2-r0
+    restart: unless-stopped
+    network_mode: host
+    command:
+      - -n
+      - --log-file=stdout
+      - --realm=${PARTY_DOMAIN}
+      - --listening-ip=${PUBLIC_IP:?Set PUBLIC_IP}
+      - --relay-ip=${PUBLIC_IP}
+      - --min-port=49160
+      - --max-port=49259
+      - --use-auth-secret
+      - --static-auth-secret=${TURN_SECRET}
+      - --no-cli
+      - --no-tcp-relay
+      - --no-tls
+      - --no-dtls
+      - --no-multicast-peers
+      - --user-quota=8
+      - --total-quota=96
+      # Both clients use this relay, so peer traffic only needs the relay's own public IP.
+      - --denied-peer-ip=0.0.0.0-255.255.255.255
+      - --allowed-peer-ip=${PUBLIC_IP}
+      - --denied-peer-ip=::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+
+volumes:
+  certificates: {}

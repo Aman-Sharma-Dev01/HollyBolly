@@ -1,0 +1,55 @@
+.load-movie .party-stage {
+    background: radial-gradient(ellipse at 50% 15%, #242735, #080a10 78%);
+}
+.load-movie .party-controls,
+.load-movie .party-tools {
+    z-index: 2;
+}
+.load-movie .load-prompt {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    display: grid;
+    place-items: center;
+}
+.watch-party .load-prompt button,
+.load-movie .load-prompt span {
+    padding: .8rem 1.3rem;
+    border-radius: .75rem;
+    box-shadow: 0 8px 32px #0006;
+}
+.load-movie .load-prompt button { pointer-events: auto; }
+.load-movie .load-prompt span { background: #111827df; }
+.load-movie .load-volume { min-width: 48px; width: min(15%, 110px); }
+.watch-party .load-movie .panel input[type="checkbox"] { width: 1rem; height: 1rem; padding: 0; }
+.load-movie .panel summary { font-size: .875rem; }
+.load-movie .caption-menu select {
+    display: block;
+    width: 100%;
+    margin-top: .375rem;
+    padding: .65rem;
+    background: #080b12;
+    border: 1px solid #ffffff25;
+    border-radius: .6rem;
+    font-size: 1rem;
+}
+.load-movie .caption-menu select:disabled { color: #aab4c6; }
+.load-movie .party-stage:not(.is-full) > div:first-child { min-height: 260px; }
+
+@media (max-width: 639px) {
+    .watch-party .load-movie .party-stage:not(.is-full) > div:first-child { min-height: 255px; }
+    .load-movie .party-stage:not(.is-full) .party-controls {
+        position: relative;
+        background: #10141e;
+        border-radius: 0 0 .75rem .75rem;
+    }
+    .load-movie .party-stage:not(.is-full) .load-prompt {
+        bottom: 4rem;
+    }
+    .load-movie .party-stage:not(.is-full) .party-caption {
+        bottom: 7.5rem;
+    }
+    .watch-party .load-movie .party-stage select { min-height: 38px; }
+    .watch-party .load-movie .party-stage button:not(.party-surface) { padding-inline: .425rem; }
+    .watch-party fieldset button { padding-inline: .25rem; }
+}

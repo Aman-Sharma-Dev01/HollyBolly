@@ -1,5 +1,6 @@
 import Peer, { util } from 'peerjs';
 import { createPartyCall } from './usePartyCall';
+import { createLocalRoom, validTimeline } from './LoadMovie/localRoom';
 
 export const MAX_PEOPLE = 8;
 const CONNECT_TIMEOUT = 30000;
@@ -84,7 +85,7 @@ export function position(clock) {
     return clock.time + (clock.playing ? (performance.now() - clock.at) / 1000 : 0);
 }
 
-export function openRoom({ code, name, media, iceServers, relayOnly = false }, onState, onError, retryCode, retryJoin) {
+export function openRoom({ code, name, media, iceServers, relayOnly = false }, onState, onError, retryCode, retryJoin, onStatus = () => {}) {
     const hosting = !code;
     const room = code || String(crypto.getRandomValues(new Uint32Array(1))[0] % 10000).padStart(4, '0');
     const hostId = 'hollybolly-' + room;
@@ -95,6 +96,16 @@ export function openRoom({ code, name, media, iceServers, relayOnly = false }, o
     let relayCandidate = false;
     let iceError;
     const members = new Map();
+    const sessions = new Map();
+    const localRoom = hosting && media?.type === 'local' ? createLocalRoom(members, hostId) : null;
+    let localGuest = false;
+    let pingAt, latency;
+    function pingHost() {
+        pingAt = performance.now();
+        send(upstream, { type: 'local-ping', at: pingAt });
+    }
+    const token = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
+    let localId, roomToken, retryUntil, retryTimer, signalTimer;
     let upstream;
     let hostCall;
     let stopped = false;
@@ -126,6 +137,12 @@ export function openRoom({ code, name, media, iceServers, relayOnly = false }, o
     function stop(reason) {
         if (stopped) return;
         stopped = true;
+        if (hosting) for (const member of members.values()) send(member.channel, { type: 'ended' });
+        clearTimeout(signalTimer);
+        clearTimeout(retryTimer);
+        document.removeEventListener('visibilitychange', wake);
+        window.removeEventListener('online', wake);
+        window.removeEventListener('pageshow', wake);
         hostCall?.close();
         for (const member of members.values()) member.call?.close();
         clearTimeout(startup);
@@ -149,8 +166,10 @@ export function openRoom({ code, name, media, iceServers, relayOnly = false }, o
         for (const member of members.values()) member.call?.setActive(members.size === 2);
         publish({
             type: 'sync', room, media, revision, seekId, locked, time: position(clock), playing: clock.playing,
-            callProtocol: CALL_PROTOCOL,
-            people: Array.from(members.values(), ({ id, name, role }) => ({ id, name, role })),
+            roomToken: token, callProtocol: CALL_PROTOCOL,
+            ...(localRoom ? localRoom.snapshot() : {
+                people: Array.from(members.values(), ({ id, name, role }) => ({ id, name, role })),
+            }),
         });
     }
 
@@ -164,6 +183,10 @@ export function openRoom({ code, name, media, iceServers, relayOnly = false }, o
             publish({ type: 'chat', name: member.name, text });
             return;
         }
+        if (localRoom && !['lock', 'role', 'remove'].includes(data.type)) {
+            if (data.revision === revision && localRoom.command(member, data)) sync();
+            return;
+        }
         if (member.role === 'viewer') return;
         if (data.type === 'lock' && member.role === 'host') {
             locked = !locked;
@@ -173,6 +196,7 @@ export function openRoom({ code, name, media, iceServers, relayOnly = false }, o
             if (data.type === 'remove') {
                 target.call.close();
                 members.delete(target.id);
+                sessions.delete(target.id);
                 send(target.channel, { type: 'removed' });
                 setTimeout(() => target.channel.close(), 300);
             } else {
@@ -201,7 +225,16 @@ export function openRoom({ code, name, media, iceServers, relayOnly = false }, o
         const pending = setTimeout(() => channel.close(), CONNECT_TIMEOUT);
         channel.on('open', () => {
             clearTimeout(pending);
-            if (stopped || locked || members.has(member.id) || members.size >= MAX_PEOPLE) {
+            const previous = sessions.get(member.id);
+            const resuming = channel.metadata?.roomToken != null;
+            if (resuming && (channel.metadata.roomToken !== token || !previous ||
+                previous.token !== channel.metadata.token || previous.expires < Date.now())) {
+                send(channel, { type: 'ended' });
+                setTimeout(() => channel.close(), 300);
+                return;
+            }
+            if (stopped || (!resuming && (locked || members.has(member.id))) ||
+                (members.size >= MAX_PEOPLE && !members.has(member.id))) {
                 send(channel, { type: locked ? 'locked' : 'full' });
                 setTimeout(() => channel.close(), 300);
                 return;
@@ -211,6 +244,15 @@ export function openRoom({ code, name, media, iceServers, relayOnly = false }, o
             member.name = base;
             let suffix = 2;
             while (names.has(member.name.toLowerCase())) member.name = base + ' ' + suffix++;
+            if (resuming) {
+                member.role = previous.role;
+                member.name = previous.name;
+                members.delete(member.id);
+                previous.call.close();
+                previous.channel.close();
+            }
+            member.token = channel.metadata?.token;
+            if (typeof member.token === 'string') sessions.set(member.id, member);
             member.call = createPartyCall(channel, false, channel.metadata?.callProtocol === CALL_PROTOCOL);
             members.set(member.id, member);
             sync();
@@ -218,12 +260,17 @@ export function openRoom({ code, name, media, iceServers, relayOnly = false }, o
         channel.on('data', data => {
             if (members.get(member.id) !== member) return;
             if (data?.type === 'party-call') member.call.receive(data);
+            else if (data?.type === 'refresh') sync();
+            else if (localRoom && data?.type === 'local-ping' && Number.isFinite(data.at)) {
+                send(channel, { type: 'local-pong', at: data.at });
+            }
             else command(member, data);
         });
         function drop() {
             clearTimeout(pending);
             if (members.get(member.id) !== member) return;
             member.call.close();
+            member.expires = Date.now() + 300000;
             members.delete(member.id);
             sync();
         }
@@ -231,21 +278,68 @@ export function openRoom({ code, name, media, iceServers, relayOnly = false }, o
         channel.on('error', drop);
     }
 
+    // A sleeping PeerJS signalling socket can leave the data channel intact.
+    function reconnectSignal() {
+        if (!stopped && !peer.destroyed && peer.disconnected && navigator.onLine !== false) peer.reconnect();
+    }
+    function wake() {
+        if (document.hidden || stopped) return;
+        reconnectSignal();
+        if (hosting && members.size) sync();
+        else if (joined) {
+            lastSeen = performance.now();
+            if (localGuest) pingHost();
+            send(upstream, { type: 'refresh' });
+        }
+    }
+    document.addEventListener('visibilitychange', wake);
+    window.addEventListener('online', wake);
+    window.addEventListener('pageshow', wake);
     peer.on('connection', register);
     peer.on('call', call => call.close());
     peer.on('open', id => {
+        localId = id;
+        clearTimeout(signalTimer);
         if (stopped || upstream || members.size) return;
         if (hosting) {
             clearTimeout(startup);
             members.set(id, { id, name, role: 'host', lastChat: -Infinity });
             sync();
-            timer = setInterval(sync, 5000);
+            timer = setInterval(() => {
+                for (const [key, person] of sessions) if (person.expires < Date.now()) sessions.delete(key);
+                sync();
+            }, 5000);
+            return;
+        }
+        dial();
+    });
+
+    function lost(channel) {
+        if (stopped || upstream !== channel) return;
+        if (!joined) return joinFailed();
+        clearTimeout(startup);
+        hostCall?.close();
+        hostCall = null;
+        upstream = null;
+        channel?.close();
+        retryUntil ||= Date.now() + 300000;
+        onStatus('Reconnecting to the host…');
+        retryTimer = setTimeout(dial, 3000);
+    }
+
+    function dial() {
+        if (stopped || upstream) return;
+        if (retryUntil && Date.now() > retryUntil) return stop('The host is no longer reachable.');
+        if (!peer.open) {
+            reconnectSignal();
+            retryTimer = setTimeout(dial, 3000);
             return;
         }
         clearTimeout(startup);
-        startup = setTimeout(joinFailed, retryJoin && hasRelay ? FIRST_ATTEMPT : CONNECT_TIMEOUT);
-        upstream = peer.connect(hostId, { reliable: true, metadata: { name, callProtocol: CALL_PROTOCOL } });
-        if (!upstream) return joinFailed();
+        const channel = peer.connect(hostId, { reliable: true, metadata: { name, token, roomToken, callProtocol: CALL_PROTOCOL } });
+        upstream = channel;
+        if (!channel) return lost(channel);
+        startup = setTimeout(() => lost(channel), retryJoin && hasRelay ? FIRST_ATTEMPT : CONNECT_TIMEOUT);
         upstream.peerConnection.addEventListener('icecandidate', event => {
             if (event.candidate?.type === 'relay') relayCandidate = true;
         });
@@ -253,7 +347,13 @@ export function openRoom({ code, name, media, iceServers, relayOnly = false }, o
             if (/^turns?:/.test(event.url)) iceError = event.errorCode;
         });
         upstream.on('data', packet => {
-            if (stopped || !packet) return;
+            if (stopped || upstream !== channel || !packet) return;
+            if (packet.type === 'local-pong' && localGuest && packet.at === pingAt) {
+                const sample = (performance.now() - pingAt) / 2;
+                if (sample >= 0 && sample < 1000) latency = latency == null ? sample : latency * 0.75 + sample * 0.25;
+                return;
+            }
+            if (packet.type === 'ended') return stop('The host ended the party.');
             if (packet.type === 'party-call') return hostCall?.receive(packet);
             if (packet.type === 'removed') return stop('The host removed you from the party.');
             if (packet.type === 'full') return stop('This party is full.');
@@ -261,30 +361,44 @@ export function openRoom({ code, name, media, iceServers, relayOnly = false }, o
             if (packet.type === 'chat' && clean(packet.text, 300)) {
                 onState({ type: 'chat', name: clean(packet.name, 24), text: clean(packet.text, 300) });
             }
-            if (packet.type !== 'sync' || packet.room !== room || !validMedia(packet.media) ||
+            const local = packet.media?.type === 'local';
+            if (packet.type !== 'sync' || packet.room !== room || (joined && local !== localGuest) ||
+                (local ? packet.media.title !== 'LoadMovie' : !validMedia(packet.media)) ||
                 !Number.isSafeInteger(packet.revision) || packet.revision < revision ||
                 (packet.seekId !== undefined && (!Number.isSafeInteger(packet.seekId) || packet.seekId < 0)) ||
                 !Number.isFinite(packet.time) || typeof packet.playing !== 'boolean' ||
                 !Array.isArray(packet.people) || packet.people.length > MAX_PEOPLE ||
-                packet.people[0]?.id !== hostId || !packet.people.some(person => person?.id === peer.id) ||
+                packet.people[0]?.id !== hostId || !packet.people.some(person => person?.id === localId) ||
                 !packet.people.every(person => typeof person?.id === 'string' &&
                     typeof person.name === 'string' && ['host', 'admin', 'viewer'].includes(person.role))) return;
+            if (local && !validTimeline(packet)) return;
             clearTimeout(startup);
+            if (roomToken && packet.roomToken !== roomToken) return stop('This room has ended.');
+            localGuest = local;
+            if (local && (!joined || retryUntil)) pingHost();
+            roomToken = packet.roomToken;
+            retryUntil = 0;
+            onStatus('');
             joined = true;
             revision = packet.revision;
             hostCall ??= createPartyCall(upstream, true, packet.callProtocol === CALL_PROTOCOL);
             hostCall.setActive(packet.people.length === 2);
             lastSeen = performance.now();
-            onState(packet);
+            onState(local ? { ...packet, latency } : packet);
         });
-        upstream.on('close', () => joined ? stop('The host left or the connection closed.') : joinFailed());
-        upstream.on('error', () => joined ? stop('Connection lost. Try joining again.') : joinFailed());
+        upstream.on('close', () => lost(channel));
+        upstream.on('error', () => lost(channel));
+        clearInterval(timer);
         timer = setInterval(() => {
-            if (joined && performance.now() - lastSeen > 30000) stop('No response from the host. Try joining again.');
+            if (!joined || retryUntil || document.hidden) return;
+            if (localGuest) pingHost();
+            const silence = performance.now() - lastSeen;
+            if (silence > 300000) lost(channel);
+            else if (silence > 30000) onStatus('Waiting for the host to return…');
         }, 5000);
-    });
+    }
     peer.on('disconnected', () => {
-        if (!stopped && !peer.destroyed) peer.reconnect();
+        if (!stopped && !peer.destroyed) signalTimer = setTimeout(reconnectSignal, 1500);
     });
     peer.on('error', error => {
         if (stopped) return;
@@ -297,7 +411,8 @@ export function openRoom({ code, name, media, iceServers, relayOnly = false }, o
         // PeerJS also reports rejected individual ICE candidates as "webrtc".
         // Wait for the channel's final failure or timeout before discarding other routes.
         if (error.type === 'webrtc') return;
-        if ((joined || members.size) && error.type === 'peer-unavailable') return;
+        if ((joined || members.size) && ['network', 'socket-error', 'socket-closed', 'disconnected',
+            'peer-unavailable', 'unavailable-id', 'server-error'].includes(error.type)) return;
         stop(error.type === 'peer-unavailable' ? 'Party unavailable. Check the code and ask the host to stay online.'
             : 'Could not connect to the party. Check your connection and try again.');
     });
@@ -305,7 +420,7 @@ export function openRoom({ code, name, media, iceServers, relayOnly = false }, o
     return {
         stop,
         hasRelay,
-        get id() { return peer.id; },
+        get id() { return localId; },
         getCall(id) {
             if (stopped) return null;
             if (hosting) return members.size === 2 ? members.get(id)?.call : null;

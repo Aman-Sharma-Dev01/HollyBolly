@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import PropTypes from 'prop-types';
 import { FaExpand, FaCompress } from 'react-icons/fa';
 
-export default function PlayerFrame({ src, title, frameRef, protectedMode = true, children, playing, overlay, tools, reloadKey = 0, mobileHeader }) {
+export default function PlayerFrame({ src, surface, title, frameRef, protectedMode = true, children, playing, overlay, tools, reloadKey = 0, mobileHeader }) {
     const container = useRef(null);
     const [native, setNative] = useState(false);
     const [expanded, setExpanded] = useState(false);
@@ -69,7 +69,7 @@ export default function PlayerFrame({ src, title, frameRef, protectedMode = true
             onKeyDown={children ? wake : undefined}
             className={`flex flex-col overflow-hidden bg-black text-white ${expanded ? 'fixed inset-0 z-[9999] h-[100dvh]' : 'relative w-full rounded-xl ring-1 ring-white/10'} ${children ? 'party-stage' : ''} ${full ? 'is-full' : ''}`}>
             <div className={full ? 'relative min-h-0 flex-1' : 'relative w-full aspect-video'}>
-                <iframe
+                {surface ?? <iframe
                     ref={frameRef}
                     key={src + protectedMode + reloadKey}
                     src={src}
@@ -80,7 +80,7 @@ export default function PlayerFrame({ src, title, frameRef, protectedMode = true
                     referrerPolicy="origin"
                     tabIndex={children ? -1 : undefined}
                     className={`absolute inset-0 w-full h-full border-0 ${children ? 'pointer-events-none' : ''}`}
-                />
+                />}
                 {children && <button type="button" className="party-surface" aria-label="Show player controls" onClick={wake} />}
             </div>
             {/* Cross-origin iframe taps cannot bubble here. Leave only the top-center
@@ -122,7 +122,8 @@ export default function PlayerFrame({ src, title, frameRef, protectedMode = true
 }
 
 PlayerFrame.propTypes = {
-    src: PropTypes.string.isRequired,
+    src: PropTypes.string,
+    surface: PropTypes.node,
     title: PropTypes.string.isRequired,
     frameRef: PropTypes.object,
     protectedMode: PropTypes.bool,
