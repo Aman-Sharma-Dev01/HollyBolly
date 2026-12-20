@@ -28,12 +28,14 @@ export default function PartyPlayer({ state, canControl, dispatch, call, friend 
     const [duration, setDuration] = useState(0);
     const [volume, setVolume] = useState(0.8);
     const [ready, setReady] = useState(false);
+    const [started, setStarted] = useState(false);
     const [problem, setProblem] = useState('');
     const [selection, setSelection] = useState(null);
     const sourceIndex = selection?.revision === revision ? selection.index : 0;
     const source = partySources[sourceIndex];
     const [unprotectedSrc, setUnprotectedSrc] = useState(null);
     const progressed = useRef(false);
+    const firstSample = useRef(null);
     const [attempt, setAttempt] = useState(0);
     const [draft, setDraft] = useState(null);
     const scrubbing = draft !== null;
@@ -43,6 +45,9 @@ export default function PartyPlayer({ state, canControl, dispatch, call, friend 
     for (const [key, value] of Object.entries(source.options)) url.searchParams.set(key, value);
     const origin = url.origin;
     const protectedMode = unprotectedSrc !== revision + url.href;
+    const needsPermission = protectedMode && !!source.requiresUnsandboxed;
+    const awaitingStart = !!source.interactiveStart && !started && !needsPermission;
+    const allowTap = awaitingStart && (canControl || playing);
 
     const send = useCallback((command, ...args) => {
         const message = source.command(command, ...args);
@@ -65,10 +70,12 @@ export default function PartyPlayer({ state, canControl, dispatch, call, friend 
         sync.reset();
         initialized.current = false;
         progressed.current = false;
+        firstSample.current = null;
         timelineReady.current = false;
         pendingSeek.current = false;
         current.current = 0;
         setReady(false);
+        setStarted(false);
         setTime(0);
         setDraft(null);
         setDuration(0);
@@ -83,9 +90,14 @@ export default function PartyPlayer({ state, canControl, dispatch, call, friend 
 
     const unavailable = useCallback(() => {
         sync.interrupt();
-        if (sourceIndex + 1 < partySources.length) switchSource(sourceIndex + 1);
-        else setProblem('No stream responded. Try another source or reload.');
-    }, [sourceIndex, switchSource, sync]);
+        // Automatic fallback must never remove pop-up protection for the viewer.
+        const next = partySources.findIndex((item, index) => index > sourceIndex && !item.requiresUnsandboxed);
+        if (next !== -1) switchSource(next);
+        else {
+            setStarted(false);
+            setProblem(source.name + ' could not start. Tap Play on the video or switch sources.');
+        }
+    }, [sourceIndex, source, switchSource, sync]);
 
     // Keep the room, fullscreen container and call mounted across title changes.
     // Only the movie iframe and the selected subtitle track belong to a revision.
@@ -100,10 +112,11 @@ export default function PartyPlayer({ state, canControl, dispatch, call, friend 
             const seek = previous.seekId !== state.seekId;
             if (!initialized.current || seek || previous.playing !== state.playing) {
                 initialized.current = true;
-                align(seek);
+                // Sending pause as the poster initializes can cancel the first real click.
+                if (!awaitingStart || state.playing || seek || previous.playing) align(seek);
             }
         }
-    }, [state, ready, align, resetPlayer]);
+    }, [state, ready, align, resetPlayer, awaitingStart]);
 
     useEffect(() => {
         function visibility() {
@@ -122,14 +135,25 @@ export default function PartyPlayer({ state, canControl, dispatch, call, friend 
     }, [ready, send, volume]);
 
     useEffect(() => {
+        // Remove keyboard focus along with pointer access after the initial tap.
+        if (source.interactiveStart && !allowTap && document.activeElement === frame.current) {
+            frame.current?.blur();
+        }
+    }, [allowTap, source]);
+
+    useEffect(() => {
         // Some embeds announce readiness but never start the requested title.
         // Only time out startup while visible, never an ordinary mid-movie stall.
-        if (problem || (ready && (!playing || progressed.current))) return;
+        if (needsPermission || problem || (awaitingStart && !playing) || (ready && (!playing || progressed.current))) return;
         let timer;
         function arm() {
             clearTimeout(timer);
             if (!document.hidden) timer = setTimeout(() => {
-                if (!document.hidden && (!ready || !progressed.current)) unavailable();
+                if (document.hidden || progressed.current) return;
+                if (source.interactiveStart) {
+                    setStarted(false);
+                    setProblem('Tap Play inside ' + source.name + ' to start on this device.');
+                } else unavailable();
             }, ready ? 30000 : 20000);
         }
         arm();
@@ -138,12 +162,17 @@ export default function PartyPlayer({ state, canControl, dispatch, call, friend 
             clearTimeout(timer);
             document.removeEventListener('visibilitychange', arm);
         };
-    }, [attempt, playing, problem, ready, revision, unavailable]);
+    }, [attempt, playing, problem, ready, revision, unavailable, source, awaitingStart, needsPermission]);
 
     useEffect(() => {
         function receive(event) {
-            if (event.origin !== origin || event.source !== frame.current?.contentWindow) return;
-            const { type, currentTime, duration: reportedDuration, result, command } = source.event(event.data) || {};
+            if (!frame.current || event.origin !== origin || event.source !== frame.current.contentWindow) return;
+            let data = event.data;
+            if (typeof data === 'string') {
+                try { data = JSON.parse(data); } catch { return; }
+            }
+            const { type, currentTime, duration: reportedDuration, result, command } = source.event(data) || {};
+            if (type === 'cinesrc:ping' && source.interactiveStart) return send('pong');
             if (type === 'cinesrc:error') return unavailable();
             if (['cinesrc:seeking', 'cinesrc:seeked', 'cinesrc:pause', 'cinesrc:ended',
                 'cinesrc:waiting', 'cinesrc:stalled', 'cinesrc:loadedmetadata'].includes(type)) {
@@ -165,7 +194,13 @@ export default function PartyPlayer({ state, canControl, dispatch, call, friend 
                 }
             }
             if (Number.isFinite(currentTime) && currentTime >= 0) {
-                if (type === 'cinesrc:timeupdate' && currentTime > current.current &&
+                // A one-off timestamp after a seek doesn't mean the poster is gone.
+                if (type === 'cinesrc:timeupdate' && awaitingStart && clock.current.playing) {
+                    if (firstSample.current !== null && currentTime > firstSample.current &&
+                        currentTime - firstSample.current < 4) setStarted(true);
+                    firstSample.current = currentTime;
+                }
+                if (type === 'cinesrc:timeupdate' && !awaitingStart && currentTime > current.current &&
                     currentTime - current.current < 4 && clock.current.playing) {
                     progressed.current = true;
                 }
@@ -175,14 +210,27 @@ export default function PartyPlayer({ state, canControl, dispatch, call, friend 
                     sync.progress(currentTime, position(clock.current), hasDuration ? length : duration);
                 }
             }
-            if (type === 'cinesrc:play' && !clock.current.playing) send('pause');
+            if (type === 'cinesrc:play') {
+                if (awaitingStart) setStarted(true);
+                if (!clock.current.playing) {
+                    if (allowTap && canControl) {
+                        // A first click inside the iframe is also the controller's Play action.
+                        initialized.current = true;
+                        dispatch({ type: 'playback', revision, playing: true, time: clock.current.time, seek: false });
+                    } else send('pause');
+                } else if (awaitingStart && initialized.current) {
+                    // A viewer may have spent several seconds on the poster.
+                    const target = position(clock.current);
+                    if (Math.abs(target - current.current) > 0.5) send('seek', target);
+                }
+            }
             if (type === 'cinesrc:ended' && clock.current.playing && canControl) {
                 dispatch({ type: 'playback', revision, playing: false, time: 0, seek: true });
             }
         }
         window.addEventListener('message', receive);
         return () => window.removeEventListener('message', receive);
-    }, [attempt, canControl, dispatch, duration, ready, revision, scrubbing, send, sync, source, origin, unavailable]);
+    }, [attempt, canControl, dispatch, duration, ready, revision, scrubbing, send, sync, source, origin, unavailable, awaitingStart, allowTap]);
 
     function control(nextTime, nextPlaying = playing) {
         if (!canControl) return;
@@ -200,15 +248,31 @@ export default function PartyPlayer({ state, canControl, dispatch, call, friend 
         setAttempt(value => value + 1);
     }
 
+    function toggleProtection() {
+        setUnprotectedSrc(protectedMode ? revision + url.href : null);
+        reload();
+    }
+
+    const permission = needsPermission ? (
+        <div className="party-permission">
+            <p>VidBolt requires pop-up protection to be off. It may open new tabs or redirect you.</p>
+            <div className="flex flex-wrap justify-center gap-2">
+                <button type="button" onClick={() => switchSource(0)}>Use CineSrc</button>
+                <button type="button" className="primary" onClick={toggleProtection}>Allow VidBolt this time</button>
+            </div>
+        </div>
+    ) : undefined;
+
     const tools = <PartyCallTools call={call} friend={friend} videoHidden={videoHidden} setVideoHidden={setVideoHidden}
         setAudioBlocked={setAudioBlocked}>
-        <button className="ml-auto" aria-label="Resync" title="Resync" onClick={() => { send('setMuted', false); align(true); }}><FaSync /></button>
-        <button aria-label="Reload player" title="Reload player" onClick={reload}><FaRedo /></button>
+        <button className="ml-auto" disabled={needsPermission} aria-label="Resync" title="Resync" onClick={() => { send('setMuted', false); align(true); }}><FaSync /></button>
+        <button disabled={needsPermission} aria-label="Reload player" title="Reload player" onClick={reload}><FaRedo /></button>
     </PartyCallTools>;
 
     return (
         <PlayerFrame reloadKey={`${revision}-${attempt}`} frameRef={frame} src={url.href} title={media.title} protectedMode={protectedMode}
-            playing={playing && ready && !problem && !call.error && !audioBlocked && draft === null}
+            surface={permission} interactive={needsPermission || allowTap}
+            playing={playing && ready && !awaitingStart && !problem && !call.error && !audioBlocked && draft === null}
             tools={tools} overlay={<>
                 <PartySubtitles key={revision} media={media} time={time} dialog={subtitleDialog}
                     enabled={captions} setEnabled={setCaptions} />
@@ -229,7 +293,10 @@ export default function PartyPlayer({ state, canControl, dispatch, call, friend 
             </div>
             {canControl ? <>
                 <button disabled={!ready} onClick={() => control(time - 10)}>−10s</button>
-                <button className="primary" disabled={!ready} onClick={() => control(time, !playing)}>
+                <button className="primary" disabled={!ready && !allowTap} onClick={() => {
+                    if (allowTap && !playing && !ready) send('play');
+                    else control(awaitingStart ? position(clock.current) : time, !playing);
+                }}>
                     {playing ? 'Pause' : 'Play'}
                 </button>
                 <button disabled={!ready} onClick={() => control(time + 10)}>+10s</button>
@@ -245,12 +312,15 @@ export default function PartyPlayer({ state, canControl, dispatch, call, friend 
             <button type="button" title="Subtitles" aria-label="Subtitles" aria-haspopup="dialog"
                 aria-pressed={captions} className={captions ? 'primary' : ''}
                 onClick={() => subtitleDialog.current.showModal()}>CC</button>
-            {(problem || !protectedMode) && (
-                <button onClick={() => { setUnprotectedSrc(protectedMode ? revision + url.href : null); reload(); }}>
+            {!needsPermission && (problem || !protectedMode) && (
+                <button onClick={toggleProtection}>
                     {protectedMode ? 'Retry without pop-up protection' : 'Restore pop-up protection'}
                 </button>
             )}
-            {(problem || !ready) && <span role="status">{problem || 'Connecting to ' + source.name + '…'}</span>}
+            {!needsPermission && (problem || !ready || allowTap) && <span role="status">
+                {problem || (allowTap ? 'Tap Play inside ' + source.name + ' to start.' :
+                    awaitingStart ? 'Waiting for the host to start.' : 'Connecting to ' + source.name + '…')}
+            </span>}
         </PlayerFrame>
     );
 }

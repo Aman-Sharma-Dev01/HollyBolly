@@ -2,13 +2,14 @@ import { useEffect, useRef, useState } from 'react';
 import PropTypes from 'prop-types';
 import { FaExpand, FaCompress } from 'react-icons/fa';
 
-export default function PlayerFrame({ src, surface, title, frameRef, protectedMode = true, children, playing, overlay, tools, reloadKey = 0, mobileHeader }) {
+export default function PlayerFrame({ src, surface, title, frameRef, protectedMode = true, children, playing, overlay, tools, reloadKey = 0, mobileHeader, interactive = false }) {
     const container = useRef(null);
     const [native, setNative] = useState(false);
     const [expanded, setExpanded] = useState(false);
     const full = native || expanded;
     const mobileFull = Boolean(mobileHeader && full);
     const autoHide = playing || mobileFull;
+    const cover = children && !interactive;
     const [hidden, setHidden] = useState(false);
     const timeout = useRef();
     const holding = useRef(false);
@@ -64,6 +65,7 @@ export default function PlayerFrame({ src, surface, title, frameRef, protectedMo
             </div>
         )}
         <div ref={container}
+            data-interactive={interactive || undefined}
             onPointerMove={children ? e => { if (e.pointerType === 'mouse' && !e.target.closest('.call-tile')) wake(); } : undefined}
             onFocus={children ? e => { if (e.target.matches(':focus-visible')) wake(); } : undefined}
             onKeyDown={children ? wake : undefined}
@@ -78,10 +80,10 @@ export default function PlayerFrame({ src, surface, title, frameRef, protectedMo
                     allow="fullscreen *; picture-in-picture *; autoplay *; encrypted-media *; screen-wake-lock *;"
                     allowFullScreen
                     referrerPolicy="origin"
-                    tabIndex={children ? -1 : undefined}
-                    className={`absolute inset-0 w-full h-full border-0 ${children ? 'pointer-events-none' : ''}`}
+                    tabIndex={cover ? -1 : undefined}
+                    className={`absolute inset-0 w-full h-full border-0 ${cover ? 'pointer-events-none' : ''}`}
                 />}
-                {children && <button type="button" className="party-surface" aria-label="Show player controls" onClick={wake} />}
+                {cover && <button type="button" className="party-surface" aria-label="Show player controls" onClick={wake} />}
             </div>
             {/* Cross-origin iframe taps cannot bubble here. Leave only the top-center
                 button area available to reveal the exit control, never cover the video. */}
@@ -124,6 +126,7 @@ export default function PlayerFrame({ src, surface, title, frameRef, protectedMo
 PlayerFrame.propTypes = {
     src: PropTypes.string,
     surface: PropTypes.node,
+    interactive: PropTypes.bool,
     title: PropTypes.string.isRequired,
     frameRef: PropTypes.object,
     protectedMode: PropTypes.bool,

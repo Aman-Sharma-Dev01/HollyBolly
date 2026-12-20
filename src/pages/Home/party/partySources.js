@@ -19,6 +19,8 @@ export const partySources = [
     },
     {
         name: 'VidBolt',
+        requiresUnsandboxed: true,
+        interactiveStart: true,
         url: media => 'https://vidbolt.xyz/' + path(media),
         options: { autoPlay: false },
         command(command, value) {
@@ -35,9 +37,11 @@ export const partySources = [
     },
     {
         name: 'MovieTVAPI',
+        interactiveStart: true,
         url: media => 'https://movietvapi.stream/embed/' + path(media),
         options: { autoplay: false, autoNext: false, episodeList: false },
         command(action, value) {
+            if (action === 'pong') return { source: 'fmov', action };
             if (['play', 'pause'].includes(action)) return { action };
             if (action === 'seek') return { action, time: value };
         },

@@ -72,6 +72,29 @@
     top: 0;
     background: linear-gradient(#0009, transparent);
 }
+/* Leave the provider's first Play button reachable, including on small screens. */
+.party-stage[data-interactive] :is(.party-controls, .party-tools) { pointer-events: none; }
+.party-stage[data-interactive] :is(button, select, input, label) { pointer-events: auto; }
+.party-permission {
+    display: grid;
+    align-content: center;
+    justify-items: center;
+    gap: .75rem;
+    height: 100%;
+    padding: 1rem;
+    text-align: center;
+    background: #090c13;
+}
+.watch-party .party-permission p { max-width: 25rem; color: #e2e8f0; }
+@media (max-width: 820px), (max-height: 600px) {
+    .party-stage[data-interactive] :is(.party-tools, .party-controls) {
+        position: static;
+        background: #10141e;
+    }
+    .party-stage[data-interactive] .party-tools { order: -1; }
+    .party-stage[data-interactive].is-full { overflow-y: auto; }
+    .party-stage[data-interactive].is-full > div:first-child { min-height: 160px; }
+}
 .party-stage.is-full .party-tools { padding-top: max(.5rem, env(safe-area-inset-top)); }
 .party-stage.is-full .party-controls { padding-bottom: max(.5rem, env(safe-area-inset-bottom)); }
 .party-stage.is-full :is(.party-tools, .party-controls) {
