@@ -94,19 +94,19 @@ export function createSocketCall(signal, sendFrame) {
                 timer = setTimeout(capture, 100);
                 return;
             }
-            const scale = Math.max(320 / preview.videoWidth, 240 / preview.videoHeight);
+            const scale = Math.max(240 / preview.videoWidth, 180 / preview.videoHeight);
             const width = preview.videoWidth * scale;
             const height = preview.videoHeight * scale;
-            paint.drawImage(preview, (320 - width) / 2, (240 - height) / 2, width, height);
+            paint.drawImage(preview, (240 - width) / 2, (180 - height) / 2, width, height);
             image.toBlob(async blob => {
                 const bytes = blob && new Uint8Array(await blob.arrayBuffer());
                 if (closed || devices.video !== device) return;
                 if (bytes) transmit(1, bytes);
-                timer = setTimeout(capture, 95);
-            }, 'image/jpeg', 0.55);
+                timer = setTimeout(capture, 66);
+            }, 'image/jpeg', 0.45);
         }
-        image.width = 320;
-        image.height = 240;
+        image.width = 240;
+        image.height = 180;
         capture();
     }
 
@@ -213,11 +213,11 @@ export function createSocketCall(signal, sendFrame) {
             if (!closed && expected.video) {
                 if (!canvas) {
                     canvas = document.createElement('canvas');
-                    canvas.width = 320;
-                    canvas.height = 240;
-                    remote('video', canvas.captureStream(12));
+                    canvas.width = 240;
+                    canvas.height = 180;
+                    remote('video', canvas.captureStream(15));
                 }
-                canvas.getContext('2d').drawImage(image, 0, 0, 320, 240);
+                canvas.getContext('2d').drawImage(image, 0, 0, 240, 180);
             }
             image.close();
         } catch {
