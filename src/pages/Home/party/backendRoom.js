@@ -3,12 +3,16 @@ import { createPartyCall } from './usePartyCall';
 const endpoint = import.meta.env.VITE_PARTY_SERVER_URL?.trim() ||
     (import.meta.env.DEV ? 'ws://localhost:8787/party' : '');
 
-export function openBackendRoom(request, onState, onError, onStatus) {
+export function openBackendRoom(request, onState, onError, onStatus, iceServers = []) {
     if (!endpoint) throw new Error('Backend mode needs VITE_PARTY_SERVER_URL. Normal mode is available.');
     const url = new URL(endpoint);
     if (url.protocol !== 'wss:' && !(url.protocol === 'ws:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))) {
         throw new Error('Use a secure wss:// party server URL.');
     }
+    const backups = iceServers.flatMap(server => {
+        const urls = [server.urls].flat().filter(value => /^turns?:/i.test(value));
+        return urls.length && server.username && server.credential ? [{ ...server, urls }] : [];
+    });
     let socket, resume, relay, call, timer, lastUpdate;
     let stopped = false;
     let retrySince = 0;
@@ -41,7 +45,7 @@ export function openBackendRoom(request, onState, onError, onStatus) {
         if (!friend) return;
         const offerer = packet.people[0].id !== resume.id;
         try {
-            call = relayCall(friend.id, offerer, () => relay, send);
+            call = relayCall(friend.id, offerer, () => relay, backups, send);
         } catch {
             onStatus('Voice and video are unavailable. Check WebRTC support and the server relay settings.');
         }
@@ -120,10 +124,12 @@ export function openBackendRoom(request, onState, onError, onStatus) {
 }
 
 // The room server forwards signalling. Only TURN candidates are used for media.
-function relayCall(id, offerer, getRelay, send) {
+function relayCall(id, offerer, getRelay, backups, send) {
     const listeners = new Set();
     let link, pc, candidates, unsubscribe, failure, away, closed;
     let attempts = 0;
+    let useBackups = !getRelay();
+    let allocated = false;
     const notify = () => listeners.forEach(listener => listener());
     const signal = packet => send({ ...packet, type: 'party-call', to: id });
 
@@ -135,8 +141,9 @@ function relayCall(id, offerer, getRelay, send) {
         pc?.close();
     }
 
-    function monitor() {
-        if (closed || away || failure) return;
+    function monitor(urgent = false) {
+        if (closed || away || (failure && !urgent)) return;
+        clearTimeout(failure);
         failure = setTimeout(() => {
             failure = null;
             if (closed || away || pc.connectionState === 'connected') return;
@@ -144,13 +151,13 @@ function relayCall(id, offerer, getRelay, send) {
                 signal({ action: 'relay-failed' });
                 relayFailed();
             } else requestReset();
-        }, 20000);
+        }, urgent ? 500 : 15000);
     }
 
     function relayFailed() {
         setup();
         attempts = 0;
-        link.reportError('Call relay unavailable. Check TURN settings or your connection, then turn the mic or camera on again.');
+        link.reportError('Could not connect through the call relays. Retry the mic or camera, or check the server’s TURN credentials and network access.');
     }
 
     // Only the original offerer starts recovery, even if both browsers noticed a drop.
@@ -164,15 +171,31 @@ function relayCall(id, offerer, getRelay, send) {
 
     function setup() {
         dispose();
-        const connection = pc = new RTCPeerConnection({
-            iceServers: [getRelay()], iceTransportPolicy: 'relay', bundlePolicy: 'max-bundle',
+        allocated = false;
+        const primary = getRelay();
+        const servers = primary ? [primary] : [];
+        if (useBackups || !primary) servers.push(...backups);
+        const create = iceServers => new RTCPeerConnection({
+            iceServers, iceTransportPolicy: 'relay', bundlePolicy: 'max-bundle',
         });
+        try {
+            pc = create(servers);
+        } catch (error) {
+            if (!primary || !backups.length) throw error;
+            useBackups = true;
+            pc = create(backups);
+        }
+        const connection = pc;
         candidates = [];
-        link = createPartyCall({ peerConnection: pc, get open() { return !closed; }, send: signal }, offerer, true);
+        link = createPartyCall({ peerConnection: pc, waitForMedia: true, get open() { return !closed; }, send: signal }, offerer, true);
         link.setActive(true);
         unsubscribe = link.subscribe(notify);
         connection.onicecandidate = ({ candidate }) => {
-            if (!closed && pc === connection && candidate) signal({ action: 'ice', candidate });
+            if (closed || pc !== connection) return;
+            if (candidate?.candidate) {
+                allocated = true;
+                signal({ action: 'ice', candidate });
+            } else if (!candidate && !allocated && !attempts) monitor(true);
         };
         connection.onsignalingstatechange = () => {
             if (pc === connection && !closed && pc.connectionState !== 'connected') monitor();
@@ -182,7 +205,7 @@ function relayCall(id, offerer, getRelay, send) {
         };
         connection.onconnectionstatechange = () => {
             if (pc !== connection || closed) return;
-            if (pc.connectionState !== 'connected') return monitor();
+            if (pc.connectionState !== 'connected') return monitor(pc.connectionState === 'failed');
             attempts = 0;
             clearTimeout(failure);
             failure = null;
@@ -194,13 +217,26 @@ function relayCall(id, offerer, getRelay, send) {
         if (attempts) return;
         attempts++;
         if (inform) signal({ action: 'reset' });
-        const live = Object.keys(link.getSnapshot().local).filter(kind => link.getSnapshot().local[kind] === 'live');
-        setup();
-        for (const kind of live) link.toggle(kind);
+        // Keep the already authorised devices, but replace the failed ICE path.
+        useBackups = true;
+        const tracks = link.takeTracks();
+        try {
+            setup();
+            for (const track of tracks) link.toggle(track.kind, track);
+        } catch {
+            for (const track of tracks) track.stop();
+            link.reportError('Could not open the backup call connection. Rejoin the party to retry.');
+            notify();
+            return;
+        }
         monitor();
     }
 
     function resumed() {
+        if (attempts && pc.connectionState !== 'connected') {
+            monitor();
+            return;
+        }
         if (['failed', 'disconnected', 'connecting'].includes(pc.connectionState) || pc.signalingState !== 'stable') {
             return requestReset();
         }

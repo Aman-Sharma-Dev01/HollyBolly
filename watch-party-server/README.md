@@ -1,6 +1,12 @@
 # Optional Watch Party server
 
-Normal parties work without this folder, credentials or a server URL. The Backend option uses one long-running Node process for room state, chat, playback and call signalling. Both browsers use relay-only WebRTC through coturn for two-person calls. Each browser continues to fetch its own video from the selected embed. Movie traffic never passes through this server.
+Normal parties work without this folder, credentials or a server URL. The Backend option uses one long-running Node process for room state, chat, playback and call signalling. Both browsers use relay-only WebRTC for two-person calls. Each browser continues to fetch its own movie from the selected embed. Movie traffic never passes through this server.
+
+## Render or another Node-only deployment
+
+Set `HOST_PASSWORD`, `FRONTEND_ORIGINS` and `BIND_ADDRESS=0.0.0.0`. Set the frontend's `VITE_PARTY_SERVER_URL` to the WebSocket URL ending in `/party`. The Node process does not run a TURN service. Use a dedicated relay's actual `TURN_URLS` and matching `TURN_SECRET` or omit **both** on the server. Update both browsers to the new frontend before removing existing TURN settings.
+
+The browser tries the server's TURN configuration first. If that fails, it retries with the backup TURN servers available to Normal mode, including public relays. Without a dedicated configuration it uses these immediately. A relay can see connection addresses and traffic volume. Media stays encrypted. Shared relay availability and capacity vary. For reliable calls, configure a dedicated service with shared-secret authentication and a TURN-over-TLS listener on TCP 443 for restrictive networks.
 
 ## Deploy on a Linux server
 
@@ -8,7 +14,7 @@ Use a host with Docker Compose, a public IPv4 address assigned directly to its n
 
 1. Copy this folder to the server, excluding `node_modules` and any local `.env`. From the folder, run `cp .env.example .env` and `chmod 600 .env`.
 2. Choose your own private `HOST_PASSWORD` (up to 256 characters). Generate a separate `TURN_SECRET` with `openssl rand -hex 32`. Keep both in the server's `.env` only. Avoid posting the file or the rendered Compose configuration.
-3. Set `PARTY_DOMAIN` to the bare DNS name, `PUBLIC_IP` to the server's public IPv4 address and replace both example hosts in `TURN_URLS`. Set `FRONTEND_ORIGINS` to the exact HTTPS site origin, e.g. `https://holly-bolly.vercel.app`. Use commas for multiple origins and remove development origins on production.
+3. Set `PARTY_DOMAIN` to the bare DNS name, `PUBLIC_IP` to the server's public IPv4 address and set `TURN_URLS` using the commented example with your hostname. Set `FRONTEND_ORIGINS` to the exact HTTPS site origin, e.g. `https://holly-bolly.vercel.app`. Use commas for multiple origins and remove development origins on production.
 4. Allow TCP 80 and 443 for Caddy, TCP and UDP 3478 for TURN, and UDP 49160–49259 for relay allocations. Keep 8787 local. Caddy terminates HTTPS/WSS and forwards to Node. The relay allows peer traffic only to its own address because both sides use this same relay.
 5. Run `docker compose up -d --build`. The health endpoint is `https://party.example.com/health`. For diagnostics run `docker compose logs --tail 80 rooms proxy relay`. A healthy room server alone does not verify the media relay.
 6. In the **frontend** deployment (Vercel), set only `VITE_PARTY_SERVER_URL=wss://party.example.com/party` and rebuild the frontend. Keep the host password, relay secret and other server configuration out of all Vite variables.

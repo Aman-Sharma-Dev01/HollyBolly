@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import PropTypes from 'prop-types';
 import { captionAt, readSubtitles } from '../subtitles';
-import { fileTracks, withAudio } from './fileTracks';
+import { fileTracks, audioOnly } from './fileTracks';
 
 function nameOf(track, index) {
     const code = track.language?.trim();
@@ -72,18 +72,21 @@ export default function MovieTracks({ local, dialog, setCaptions }) {
         const selected = audioTracks[Number(value)];
         try {
             if (useNativeAudio) {
-                selected.enabled = true;
-                if (!selected.enabled) throw new Error();
-                for (const track of native.audio) if (track !== selected) track.enabled = false;
+                const previous = native.audio.filter(track => track.enabled);
+                try {
+                    selected.enabled = true;
+                    if (!selected.enabled) throw new Error();
+                    for (const track of previous) if (track !== selected && track.enabled) track.enabled = false;
+                    if (!selected.enabled) throw new Error();
+                } catch (error) {
+                    for (const track of previous) track.enabled = true;
+                    throw error;
+                }
                 setNative({ ...native, active: Number(value) });
                 return;
             }
-            const restore = () => {
-                setAudio('');
-                setMessage('This audio track could not play. Restored the original audio.');
-            };
-            const blob = value === '' ? file : withAudio(file, audioTracks, selected);
-            if (!changeAudio(blob, value === '' ? undefined : restore)) {
+            const blob = value === '' ? null : audioOnly(file, parsed, selected);
+            if (!changeAudio(blob, () => setAudio(''))) {
                 setMessage('Wait for the video to finish loading, then try again.');
                 return;
             }
@@ -160,6 +163,7 @@ export default function MovieTracks({ local, dialog, setCaptions }) {
                 </select>
             </label>
             {audioTracks.length < 2 && <p>{parsed ? 'No other playable audio tracks detected.' : 'Checking for additional tracks…'}</p>}
+            {local.audioError && <p role="alert">{local.audioError}</p>}
             <label className="block">Subtitles
                 <select value={subtitle} disabled={!!loading} onChange={event => selectSubtitle(event.target.value)}>
                     <option value="">Off</option>

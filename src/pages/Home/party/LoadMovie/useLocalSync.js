@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { deadline, localPosition } from './localRoom';
 import { loadProgress, saveProgress } from './movieMatching';
+import { alternateAudio } from './alternateAudio';
 
 export default function useLocalSync(state, me, dispatch, reconnecting) {
     const video = useRef(null);
@@ -14,6 +15,7 @@ export default function useLocalSync(state, me, dispatch, reconnecting) {
     const [offset, setOffset] = useState(0);
     const [digest, setDigest] = useState('');
     const [error, setError] = useState('');
+    const [audioError, setAudioError] = useState('');
     const [hidden, setHidden] = useState(document.hidden);
     const { sequence, wait } = state.local;
     const reported = hidden && wait && file ? 'away' : phase;
@@ -38,22 +40,22 @@ export default function useLocalSync(state, me, dispatch, reconnecting) {
         setOffset(0);
         setDigest('');
         setError('');
+        setAudioError('');
         setResume(loadProgress(next));
     }, []);
 
     useEffect(() => {
         if (!file) return;
         const element = video.current;
-        let url = URL.createObjectURL(file);
-        let switching = false;
-        let onAudioFailure;
+        const url = URL.createObjectURL(file);
+        let alternate;
         let disposed = false;
         let unlocked = false;
         let starting = false;
         let buffering = false;
         let hasPlayed = false;
         let intentionalPause = false;
-        let scheduled, waitingTimer, switchTimer;
+        let scheduled, waitingTimer;
         let lastSaved = 0;
 
         function pauseLocal() {
@@ -73,41 +75,32 @@ export default function useLocalSync(state, me, dispatch, reconnecting) {
         }
 
         function metadata() {
-            clearTimeout(switchTimer);
             intentionalPause = false;
             if (!Number.isFinite(element.duration) || element.duration <= 0) {
-                if (onAudioFailure) return sourceFailed();
-                switching = false;
                 fail('This file has no playable duration. Try another video.');
                 return;
             }
             setDuration(element.duration);
-            switching = false;
             if (unlocked) align();
             if (!unlocked && !starting) setPhase('unlock');
         }
 
         function changeAudio(blob, fallback) {
-            if (disposed || starting || switching) return false;
-            const next = URL.createObjectURL(blob);
-            switching = true;
-            onAudioFailure = fallback;
-            pauseLocal();
-            recover();
-            const old = url;
-            url = next;
-            element.src = url;
-            URL.revokeObjectURL(old);
-            switchTimer = setTimeout(sourceFailed, 20000);
+            if (disposed || !element.readyState) return false;
+            alternate?.dispose();
+            alternate = null;
+            setAudioError('');
+            if (blob) alternate = alternateAudio(element, blob, () => {
+                alternate = null;
+                setAudioError('This track could not play in sync. Restored the original audio.');
+                fallback();
+            });
             return true;
         }
 
-        function sourceFailed() {
-            clearTimeout(switchTimer);
-            switching = false;
-            const notify = onAudioFailure;
-            if (notify && changeAudio(file)) notify();
-            else fail('Could not read this video. Choose a file supported by your browser.');
+        function setMuted(value) {
+            if (alternate) alternate.setMuted(value);
+            else element.muted = value;
         }
 
         function updateTime() {
@@ -127,7 +120,7 @@ export default function useLocalSync(state, me, dispatch, reconnecting) {
         }
 
         function waiting() {
-            if (switching || !unlocked || buffering || waitingTimer) return;
+            if (!unlocked || buffering || waitingTimer) return;
             waitingTimer = setTimeout(() => {
                 waitingTimer = null;
                 if (element.readyState >= 3 || !unlocked) return;
@@ -168,7 +161,7 @@ export default function useLocalSync(state, me, dispatch, reconnecting) {
         // the target without replaying a command or continually seeking.
         function apply(force = false) {
             const { state: room, offset: adjustment, reconnecting: offline } = latest.current;
-            if (!unlocked || disposed || switching) return;
+            if (!unlocked || disposed) return;
             if (offline || (document.hidden && room.local.wait)) {
                 pauseLocal();
                 return;
@@ -244,7 +237,7 @@ export default function useLocalSync(state, me, dispatch, reconnecting) {
                 return;
             }
             const { state: room, reconnecting: offline, offset: adjustment } = latest.current;
-            if (switching || !unlocked || !element.paused || element.ended || starting || offline || document.hidden ||
+            if (!unlocked || !element.paused || element.ended || starting || offline || document.hidden ||
                 !room.playing || performance.now() < deadline(room)) return;
             const target = localPosition(room) + adjustment;
             if (target <= 0 || target >= element.duration) return;
@@ -255,20 +248,20 @@ export default function useLocalSync(state, me, dispatch, reconnecting) {
 
         const events = {
             loadedmetadata: metadata, timeupdate: updateTime, waiting, canplay: recover, playing,
-            pause: paused, ended, error: sourceFailed,
+            pause: paused, ended, error: () => fail('Could not read this video. Choose a file supported by your browser.'),
         };
         for (const [name, fn] of Object.entries(events)) element.addEventListener(name, fn);
         document.addEventListener('visibilitychange', visibility);
         window.addEventListener('pageshow', visibility);
         element.src = url;
-        control.current = { align, unlock: () => start(true), changeAudio };
+        control.current = { align, unlock: () => start(true), changeAudio, setMuted };
         const interval = setInterval(() => apply(), 400);
         return () => {
             disposed = true;
             control.current = null;
             clearInterval(interval);
             clearTimeout(scheduled);
-            clearTimeout(switchTimer);
+            alternate?.dispose();
             clearTimeout(waitingTimer);
             document.removeEventListener('visibilitychange', visibility);
             window.removeEventListener('pageshow', visibility);
@@ -285,7 +278,11 @@ export default function useLocalSync(state, me, dispatch, reconnecting) {
         if (phase !== 'waiting') control.current?.align();
     }, [sequence, wait, offset, reconnecting, phase]);
 
-    return { video, file, choose, phase, duration, time, resume, offset, setOffset, digest, setDigest, error,
+    return { video, file, choose, phase, duration, time, resume, offset, setOffset, digest, setDigest, error, audioError,
+        setMuted(value) {
+            if (control.current) control.current.setMuted(value);
+            else video.current.muted = value;
+        },
         changeAudio: (blob, fallback) => control.current?.changeAudio(blob, fallback),
         unlock: () => control.current?.unlock(), resync: () => control.current?.align() };
 }

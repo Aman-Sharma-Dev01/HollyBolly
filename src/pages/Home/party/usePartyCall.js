@@ -17,6 +17,7 @@ export function createPartyCall(channel, offerer, compatible) {
     const devices = {};
     const remoteOn = {};
     const transceivers = {};
+    const mediaEvents = channel.waitForMedia ? new AbortController() : null;
     let state = idle;
     let active = false;
     let closed = false;
@@ -26,6 +27,11 @@ export function createPartyCall(channel, offerer, compatible) {
 
     function update(changes) {
         state = { ...state, ...changes };
+        if (mediaEvents) {
+            state.connecting = active && kinds.some(kind =>
+                (remoteOn[kind] && !state.remote[kind]) ||
+                (state.local[kind] === 'live' && pc.connectionState !== 'connected'));
+        }
         listeners.forEach(listener => listener());
     }
 
@@ -37,6 +43,7 @@ export function createPartyCall(channel, offerer, compatible) {
         const device = devices[kind];
         if (!device) return;
         delete devices[kind];
+        if (device.ended) device.track.removeEventListener('ended', device.ended);
         device.track?.stop();
         const sender = transceivers[kind]?.sender;
         if (sender) sender.replaceTrack(null).catch(noop);
@@ -72,7 +79,9 @@ export function createPartyCall(channel, offerer, compatible) {
         // The receiver belongs to the room connection. Stopping its track here
         // would permanently silence the next microphone or camera toggle.
         const track = transceivers[kind].receiver.track;
-        const stream = remoteOn[kind] ? new MediaStream([track]) : null;
+        const available = remoteOn[kind] && (!mediaEvents ||
+            (pc.connectionState === 'connected' && !track.muted && track.readyState === 'live'));
+        const stream = available ? state.remote[kind] || new MediaStream([track]) : null;
         update({ remote: { ...state.remote, [kind]: stream } });
     }
 
@@ -82,7 +91,14 @@ export function createPartyCall(channel, offerer, compatible) {
             const transceiver = pc.getTransceivers().find(t => t.receiver.track.kind === kind);
             if (transceiver?.currentDirection !== 'sendrecv') throw new Error('Missing media direction');
             transceivers[kind] = transceiver;
+            if (mediaEvents) {
+                for (const event of ['mute', 'unmute', 'ended']) {
+                    transceiver.receiver.track.addEventListener(event, () => showRemote(kind), { signal: mediaEvents.signal });
+                }
+            }
         }
+        if (mediaEvents) pc.addEventListener('connectionstatechange', () => kinds.forEach(showRemote),
+            { signal: mediaEvents.signal });
         clearTimeout(setupTimer);
         ready = true;
         negotiating = false;
@@ -141,7 +157,7 @@ export function createPartyCall(channel, offerer, compatible) {
         }
     }
 
-    async function toggle(kind) {
+    async function toggle(kind, existingTrack) {
         if (!active || !kinds.includes(kind)) return;
         if (!compatible) {
             update({ error: 'Your friend is using a different call version. Both people should refresh the page and rejoin.' });
@@ -149,7 +165,7 @@ export function createPartyCall(channel, offerer, compatible) {
         }
         update({ error: '' });
         if (devices[kind]) return stopDevice(kind);
-        if (!navigator.mediaDevices?.getUserMedia) {
+        if (!existingTrack && !navigator.mediaDevices?.getUserMedia) {
             update({ error: 'Camera and microphone access requires HTTPS and a supported browser.' });
             return;
         }
@@ -158,15 +174,16 @@ export function createPartyCall(channel, offerer, compatible) {
         update({ local: { ...state.local, [kind]: 'pending' } });
         const label = kind === 'audio' ? 'microphone' : 'camera';
         try {
-            const stream = await navigator.mediaDevices.getUserMedia({ [kind]: constraints[kind] });
+            const track = existingTrack || (await navigator.mediaDevices.getUserMedia({ [kind]: constraints[kind] })).getTracks()[0];
             if (!active || devices[kind] !== device) {
-                stream.getTracks().forEach(track => track.stop());
+                track.stop();
                 return;
             }
-            device.track = stream.getTracks()[0];
-            device.track.addEventListener('ended', () => {
+            device.track = track;
+            device.ended = () => {
                 if (devices[kind] === device) stopDevice(kind);
-            });
+            };
+            track.addEventListener('ended', device.ended);
             if (ready) return attach(kind);
             clearTimeout(setupTimer);
             setupTimer = setTimeout(() => {
@@ -199,9 +216,21 @@ export function createPartyCall(channel, offerer, compatible) {
 
     return {
         setActive, receive, toggle,
+        takeTracks() {
+            const tracks = [];
+            for (const kind of kinds) {
+                const device = devices[kind];
+                if (device?.track?.readyState !== 'live') continue;
+                device.track.removeEventListener('ended', device.ended);
+                tracks.push(device.track);
+                delete devices[kind];
+            }
+            return tracks;
+        },
         reportError: message => update({ error: message }),
         close() {
             closed = true;
+            mediaEvents?.abort();
             setActive(false);
             listeners.clear();
         },

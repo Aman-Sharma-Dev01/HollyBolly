@@ -57,10 +57,10 @@ export default function LoadMoviePlayer({ state, dispatch, me, friend, call, rec
         const level = Number(event.target.value);
         const element = video.current;
         element.volume = level;
-        element.muted = level === 0;
+        local.setMuted(level === 0);
         setSystemVolume(Math.abs(element.volume - level) > 0.01);
         setVolume(element.volume);
-        setMuted(element.muted);
+        setMuted(level === 0);
     }
 
     const tools = <PartyCallTools {...callProps} setAudioBlocked={setAudioBlocked}>
@@ -109,7 +109,7 @@ export default function LoadMoviePlayer({ state, dispatch, me, friend, call, rec
                 </select>
             </> : <span>{state.playing ? 'Playing' : 'Paused'} · {speed}×</span>}
             <button aria-label={muted ? 'Unmute movie' : 'Mute movie'} onClick={() => {
-                video.current.muted = !muted;
+                local.setMuted(!muted);
                 setMuted(!muted);
             }}>{muted ? <FaVolumeMute /> : <FaVolumeUp />}</button>
             {!systemVolume && <input type="range" aria-label="My movie volume" className="load-volume accent-red-500"
@@ -124,6 +124,7 @@ export default function LoadMoviePlayer({ state, dispatch, me, friend, call, rec
                 <button onClick={() => picker.current.click()}>{file ? 'Change my file' : 'Select video'}</button>
             </div>
             {error && <p role="alert">{error}</p>}
+            {local.audioError && <p role="alert">{local.audioError}</p>}
             {!file && <p>Choose the same movie or episode on each device. Video files stay on your device.</p>}
             {['unlock', 'blocked'].includes(phase) && <p>Tap Ready on the video to enable playback and sound.</p>}
             {systemVolume && <p>Use your device volume buttons to adjust the movie.</p>}

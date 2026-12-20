@@ -78,23 +78,22 @@ export default function Party() {
         setConnecting(true);
         setRetrying(false);
         const useServer = inviteCode ? inviteMode(value) === 'backend' : backend;
-        if (useServer) {
-            try {
-                const request = create
-                    ? { type: 'create', name, media: initial, password: fields.get('password') }
-                    : { type: 'join', name, code: room };
-                session.current = openBackendRoom(request, receive, leave, setStatus);
-            } catch (error) {
-                leave(error.message);
-            }
-            return;
-        }
         const attempt = getPartyServers();
         pending.current = attempt;
         const iceServers = await attempt;
         if (pending.current !== attempt) return;
         pending.current = null;
-
+        if (useServer) {
+            try {
+                const request = create
+                    ? { type: 'create', name, media: initial, password: fields.get('password') }
+                    : { type: 'join', name, code: room };
+                session.current = openBackendRoom(request, receive, leave, setStatus, iceServers);
+            } catch (error) {
+                leave(error.message);
+            }
+            return;
+        }
         function receive(packet) {
             if (packet.type === 'chat') {
                 setChat(items => [...items.slice(-79), packet]);
@@ -158,7 +157,7 @@ export default function Party() {
                                 ))}
                             </div>
                             <p>{loadMovie ? 'Create a room, then choose a video. Your file stays on your device.'
-                                : backend ? 'The server manages the room and relays calls. Only the host needs a password.'
+                                : backend ? 'The server manages the room. Calls use TURN and may use shared backup relays. Only the host needs a password.'
                                 : 'Connect directly with friends. No private server needed.'}</p>
                             {initial && backend && !join.trim() && (
                                 <input name="password" type="password" required maxLength={256} autoComplete="current-password"

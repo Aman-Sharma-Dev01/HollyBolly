@@ -168,7 +168,9 @@ export default function CallTile({ remote, name, onHide, hidden }) {
     const drag = useRef(null);
     const timer = useRef(null);
     const [showTools, setShowTools] = useState(false);
+    const [playingStream, setPlayingStream] = useState(null);
     const [videoBlocked, playVideo] = usePlayback(hidden ? null : remote.video, video);
+    const visible = !hidden && (videoBlocked || playingStream === remote.video);
 
     function reveal() {
         clearTimeout(timer.current);
@@ -223,7 +225,8 @@ export default function CallTile({ remote, name, onHide, hidden }) {
     }, []);
 
     return (
-        <div ref={tile} className="call-tile" tabIndex={0} role="group" style={{ visibility: hidden ? 'hidden' : 'visible' }}
+        <div ref={tile} className="call-tile" tabIndex={visible ? 0 : -1} role="group"
+            style={{ visibility: hidden ? 'hidden' : 'visible', opacity: visible ? 1 : 0, pointerEvents: visible ? 'auto' : 'none' }}
             aria-label={name + ' · Arrow keys move the video, plus and minus resize it'}
             onFocus={reveal}
             onPointerDown={e => {
@@ -261,7 +264,9 @@ export default function CallTile({ remote, name, onHide, hidden }) {
                 const box = tile.current.getBoundingClientRect();
                 move(box.left + delta[0], box.top + delta[1]);
             }}>
-            <video ref={video} autoPlay muted playsInline disablePictureInPicture />
+            <video ref={video} autoPlay muted playsInline disablePictureInPicture
+                onLoadedData={event => setPlayingStream(event.currentTarget.srcObject)}
+                onPlaying={event => setPlayingStream(event.currentTarget.srcObject)} onEmptied={() => setPlayingStream(null)} />
             {videoBlocked && <button className="absolute inset-0" onClick={playVideo}>Show video</button>}
             <div className="tile-actions" data-visible={showTools}>
                 <button aria-label="Shrink video" onClick={() => resize(-40)}><FaMinus /></button>

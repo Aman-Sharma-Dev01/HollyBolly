@@ -3,11 +3,12 @@ import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from 
 import { WebSocketServer, WebSocket } from 'ws';
 
 const { HOST_PASSWORD, TURN_SECRET, TURN_URLS, FRONTEND_ORIGINS, PORT = 8787 } = process.env;
-if (!HOST_PASSWORD || !TURN_SECRET || !TURN_URLS || !FRONTEND_ORIGINS || HOST_PASSWORD === TURN_SECRET) {
-    throw new Error('Configure separate HOST_PASSWORD and TURN_SECRET values, TURN_URLS and FRONTEND_ORIGINS.');
+if (!HOST_PASSWORD || !FRONTEND_ORIGINS) throw new Error('Configure HOST_PASSWORD and FRONTEND_ORIGINS.');
+if (!!TURN_SECRET !== !!TURN_URLS || HOST_PASSWORD === TURN_SECRET) {
+    throw new Error('Set TURN_URLS and a separate TURN_SECRET together, or omit both for shared relays.');
 }
 const origins = new Set(FRONTEND_ORIGINS.split(',').map(value => new URL(value.trim()).origin));
-const urls = TURN_URLS.split(',').map(value => value.trim());
+const urls = TURN_URLS ? TURN_URLS.split(',').map(value => value.trim()) : [];
 if (!urls.every(url => /^turns?:[a-z0-9.-]+(:\d+)?(\?transport=(udp|tcp))?$/i.test(url))) {
     throw new Error('Invalid TURN_URLS');
 }
@@ -31,6 +32,7 @@ function mediaOf(value) {
 }
 
 function turn(id) {
+    if (!urls.length) return null;
     const username = (Math.floor(Date.now() / 1000) + 21600) + ':' + id;
     const credential = createHmac('sha1', TURN_SECRET).update(username).digest('base64');
     return { urls, username, credential };

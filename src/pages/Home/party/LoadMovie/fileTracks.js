@@ -1,23 +1,24 @@
 // Fallback for browsers that decode a file but expose only the default audio.
-// Keep the media bytes and all original byte offsets intact. Only the local
-// playback Blob gets padding in place of unselected audio track descriptions.
-export function withAudio(file, tracks, selected) {
+// Hide every other track, including video, so the companion audio element
+// can't decode a second picture or report success with a video-only stream.
+// File slices keep the original sample offsets without copying movie data.
+export function audioOnly(file, { trackOffsets, padding, mime }, selected) {
     const parts = [];
     let start = 0;
-    for (const track of tracks) {
-        if (track === selected) {
+    for (const offset of trackOffsets) {
+        if (offset === selected.offset) {
             // Some alternate tracks are explicitly disabled in the file header.
-            if (track.enableAt != null) {
-                parts.push(file.slice(start, track.enableAt), new Uint8Array([track.enabledByte]));
-                start = track.enableAt + 1;
+            if (selected.enableAt != null) {
+                parts.push(file.slice(start, selected.enableAt), new Uint8Array([selected.enabledByte]));
+                start = selected.enableAt + 1;
             }
             continue;
         }
-        parts.push(file.slice(start, track.offset), track.padding);
-        start = track.offset + track.padding.length;
+        parts.push(file.slice(start, offset), padding);
+        start = offset + padding.length;
     }
     parts.push(file.slice(start));
-    return new Blob(parts, { type: file.type || selected.mime });
+    return new Blob(parts, { type: mime });
 }
 
 const utf8 = new TextDecoder();
@@ -46,7 +47,7 @@ function boxes(view, parent) {
 }
 
 async function mp4(file, signal) {
-    const audio = [], subtitles = [];
+    const audio = [], subtitles = [], trackOffsets = [];
     for (let pos = 0, n = 0; pos + 8 <= file.size && n < 256; n++) {
         signal.throwIfAborted();
         const header = box(await read(file, pos, 16), 0, file.size - pos);
@@ -62,6 +63,7 @@ async function mp4(file, signal) {
         const movie = child(header, 'mvhd');
         const movieScale = movie && view.getUint32(movie.body + (view.getUint8(movie.body) ? 20 : 12));
         for (const track of children.filter(item => item.type === 'trak')) {
+            trackOffsets.push(pos + track.start + 4);
             const media = child(track, 'mdia');
             const handler = child(media, 'hdlr').body;
             const kind = text(view, handler + 8, handler + 12);
@@ -72,7 +74,7 @@ async function mp4(file, signal) {
             const language = [10, 5, 0].map(shift => String.fromCharCode(96 + ((code >> shift) & 31))).join('');
             if (kind === 'soun') {
                 const flags = child(track, 'tkhd').body + 3;
-                audio.push({ language, offset: pos + track.start + 4, padding: 'free', mime: 'video/mp4',
+                audio.push({ language, offset: pos + track.start + 4,
                     enableAt: pos + flags, enabledByte: view.getUint8(flags) | 3 });
             } else if (['text', 'sbtl', 'subt'].includes(kind) && scale) {
                 const table = child(child(media, 'minf'), 'stbl');
@@ -88,7 +90,7 @@ async function mp4(file, signal) {
         }
         break;
     }
-    return { audio, subtitles };
+    return { audio, subtitles, trackOffsets, padding: 'free', mime: 'audio/mp4' };
 }
 
 function editDelay(view, list, scale, movieScale) {
@@ -241,14 +243,15 @@ async function readMatroskaText(file, from, track, signal, progress) {
 
 async function matroska(file) {
     const view = await read(file, 0, 2 * 1024 * 1024);
-    const audio = [], subtitles = [];
+    const audio = [], subtitles = [], trackOffsets = [];
     for (const segment of elements(view, 0, view.byteLength)) {
         if (segment.id !== 0x18538067) continue;
         for (const tracks of elements(view, segment.body, segment.end)) {
             if (tracks.id !== 0x1654ae6b) continue;
             for (const entry of elements(view, tracks.body, tracks.end)) {
                 if (entry.id !== 0xae) continue;
-                const track = { offset: entry.pos, padding: new Uint8Array([0xec]), mime: 'video/x-matroska' };
+                trackOffsets.push(entry.pos);
+                const track = { offset: entry.pos };
                 for (const item of elements(view, entry.body, entry.end)) {
                     if (item.id === 0x83) track.audio = view.getUint8(item.body) === 2;
                     if (item.id === 0x88 && item.end === item.body + 1) {
@@ -267,7 +270,8 @@ async function matroska(file) {
                         readMatroskaText(file, segment.body, track, signal, progress) });
                 }
             }
-            return { audio, subtitles };
+            const mime = file.type === 'video/webm' ? 'audio/webm' : 'video/x-matroska';
+            return { audio, subtitles, trackOffsets, padding: new Uint8Array([0xec]), mime };
         }
     }
 }
