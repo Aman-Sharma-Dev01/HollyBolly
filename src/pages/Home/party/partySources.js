@@ -1,13 +1,13 @@
 import { VIDEO_SOURCES } from '../videoSources';
 
 const cine = VIDEO_SOURCES.find(item => item.name === 'CineSrc');
-function path(media) {
-    return media.type === 'movie' ? 'movie/' + media.id
-        : ['tv', media.id, media.season, media.episode].join('/');
+const vidLink = VIDEO_SOURCES.find(item => item.name === 'VidLink');
+
+function playbackEvent(data) {
+    if (!['play', 'pause', 'ended', 'seeked', 'timeupdate', 'error'].includes(data?.event)) return;
+    return { type: 'cinesrc:' + data.event, currentTime: data.currentTime, duration: data.duration };
 }
 
-// Only providers with both transport commands and player events belong here.
-// Normalize their events to the existing party player's CineSrc message format.
 export const partySources = [
     {
         name: cine.name,
@@ -18,36 +18,40 @@ export const partySources = [
         volume: true,
     },
     {
-        name: 'VidBolt',
-        requiresUnsandboxed: true,
+        name: 'VidLink',
+        requiresUnsandboxed: vidLink.supportsSandbox === false,
         interactiveStart: true,
-        url: media => 'https://vidbolt.xyz/' + path(media),
-        options: { autoPlay: false },
-        command(command, value) {
-            if (['play', 'pause'].includes(command)) return { type: command };
-            if (command === 'seek') return { type: 'seek', time: value };
-            if (command === 'setVolume') return { type: 'volume', volume: value };
-        },
-        event(data) {
-            if (typeof data?.type !== 'string') return;
-            const type = data.type === 'durationchange' ? 'loadedmetadata' : data.type;
-            return { type: 'cinesrc:' + type, currentTime: data.time, duration: data.duration };
-        },
-        volume: true,
+        // VidLink reports events but has no documented incoming commands.
+        // Load it only while playing, with a fresh startAt for each room seek.
+        restartOnControl: true,
+        url: media => vidLink[media.type](media.id, media.season, media.episode),
+        options: { autoplay: true, poster: false, title: false, nextbutton: false },
+        event: data => data?.type === 'PLAYER_EVENT' ? playbackEvent(data.data) : undefined,
     },
     {
-        name: 'MovieTVAPI',
+        name: 'VidSpark',
         interactiveStart: true,
-        url: media => 'https://movietvapi.stream/embed/' + path(media),
-        options: { autoplay: false, autoNext: false, episodeList: false },
+        probeStatus: true,
+        url: media => media.type === 'movie' ? 'https://vidspark.to/movie/' + media.id
+            : 'https://vidspark.to/tv/' + [media.id, media.season, media.episode].join('/'),
+        options: { theme: 'DC2626' },
+        volume: true,
         command(action, value) {
-            if (action === 'pong') return { source: 'fmov', action };
             if (['play', 'pause'].includes(action)) return { action };
             if (action === 'seek') return { action, time: value };
+            if (action === 'setVolume') return { action, volume: value };
+            if (action === 'setMuted') return { action: value ? 'mute' : 'unmute' };
+            if (action === 'setPlaybackRate') return { action: 'setSpeed', rate: value };
+            if (action === 'getDuration') return { action: 'getStatus' };
         },
         event(data) {
-            if (data?.source !== 'fmov' || typeof data.event !== 'string') return;
-            return { type: 'cinesrc:' + data.event, currentTime: data.data?.currentTime, duration: data.data?.duration };
+            if (data?.source !== 'vidspark-player') return;
+            if (data.event === 'playerstatus') {
+                if (data.duration > 0) return { type: 'cinesrc:loadedmetadata', duration: data.duration,
+                    currentTime: data.currentTime, paused: data.paused };
+                return;
+            }
+            return playbackEvent(data);
         },
     },
 ];

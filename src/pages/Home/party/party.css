@@ -77,7 +77,8 @@
 .party-stage[data-interactive] :is(button, select, input, label) { pointer-events: auto; }
 .party-permission {
     display: grid;
-    align-content: center;
+    align-content: safe center;
+    overflow-y: auto;
     justify-items: center;
     gap: .75rem;
     height: 100%;
