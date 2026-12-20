@@ -323,7 +323,7 @@ export default function PartyPlayer({ state, canControl, dispatch, call, friend 
     return (
         <PlayerFrame reloadKey={`${revision}-${attempt}`} frameRef={frame} src={url.href} title={media.title} protectedMode={protectedMode}
             surface={surface} interactive={!!surface || allowTap}
-            playing={playing && ready && !awaitingStart && !problem && !call.error && !audioBlocked && draft === null}
+            playing={playing && ready && !awaitingStart && !problem && !call.error && !call.enableAudio && !audioBlocked && draft === null}
             tools={tools} overlay={<>
                 <PartySubtitles key={revision} media={media} time={time} dialog={subtitleDialog}
                     enabled={captions} setEnabled={setCaptions} />

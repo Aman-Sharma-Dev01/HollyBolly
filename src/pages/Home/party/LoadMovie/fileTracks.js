@@ -241,43 +241,42 @@ async function readMatroskaText(file, from, track, signal, progress) {
     return cues.sort((a, b) => a.start - b.start);
 }
 
-async function matroska(file) {
+async function matroskaSubtitles(file) {
     const view = await read(file, 0, 2 * 1024 * 1024);
-    const audio = [], subtitles = [], trackOffsets = [];
+    const subtitles = [];
     for (const segment of elements(view, 0, view.byteLength)) {
         if (segment.id !== 0x18538067) continue;
         for (const tracks of elements(view, segment.body, segment.end)) {
             if (tracks.id !== 0x1654ae6b) continue;
             for (const entry of elements(view, tracks.body, tracks.end)) {
                 if (entry.id !== 0xae) continue;
-                trackOffsets.push(entry.pos);
-                const track = { offset: entry.pos };
+                const track = {};
                 for (const item of elements(view, entry.body, entry.end)) {
-                    if (item.id === 0x83) track.audio = view.getUint8(item.body) === 2;
-                    if (item.id === 0x88 && item.end === item.body + 1) {
-                        track.enableAt = item.body;
-                        track.enabledByte = 1;
-                    }
                     if (item.id === 0xd7) track.number = uint(view, item);
                     if (item.id === 0x86) track.codec = text(view, item.body, item.end);
                     if (item.id === 0x6d80) track.encoded = true;
                     if (item.id === 0x536e) track.label = text(view, item.body, item.end);
                     if ([0x22b59c, 0x22b59d].includes(item.id)) track.language = text(view, item.body, item.end);
                 }
-                if (track.audio) audio.push(track);
-                else if (!track.encoded && ['S_TEXT/UTF8', 'S_TEXT/ASS', 'S_TEXT/SSA'].includes(track.codec)) {
+                if (!track.encoded && ['S_TEXT/UTF8', 'S_TEXT/ASS', 'S_TEXT/SSA'].includes(track.codec)) {
                     subtitles.push({ ...track, read: (signal, progress) =>
                         readMatroskaText(file, segment.body, track, signal, progress) });
                 }
             }
-            const mime = file.type === 'video/webm' ? 'audio/webm' : 'video/x-matroska';
-            return { audio, subtitles, trackOffsets, padding: new Uint8Array([0xec]), mime };
+            return subtitles;
         }
     }
+    return subtitles;
 }
 
 export async function fileTracks(file, signal) {
     const header = await read(file, 0, 12);
-    if (header.getUint32(0) === 0x1a45dfa3) return matroska(file);
+    if (header.getUint32(0) === 0x1a45dfa3) {
+        const [subtitles, audio] = await Promise.all([
+            matroskaSubtitles(file).catch(() => []),
+            import('./matroskaAudio').then(module => module.readAudio(file, signal)).catch(() => null),
+        ]);
+        return { subtitles, audio: audio || [], audioError: !audio };
+    }
     if (text(header, 4, 8) === 'ftyp') return mp4(file, signal);
 }

@@ -80,6 +80,7 @@ function command(room, person, data) {
     if (data.type === 'party-call') {
         const target = people.get(data.to);
         if (people.size !== 2 || !target || target === person) return;
+        if (data.action === 'socket-call') person.socket.mediaTarget = target.id;
         send(target.socket, { ...data, from: person.id });
         return;
     }
@@ -145,8 +146,27 @@ function enter(socket, data, ip) {
 
     person.socket = socket;
     socket.member = { room, person };
-    send(socket, { type: 'welcome', code: room.code, id: person.id, token: person.token, relay: turn(person.id) });
+    send(socket, { type: 'welcome', code: room.code, id: person.id, token: person.token, relay: turn(person.id), mediaRelay: 1 });
     sync(room);
+}
+
+// Forward opaque call frames only after both current sockets select each other.
+// Never queue slow video behind room commands or charge audio against chat limits.
+function forwardMedia(socket, raw) {
+    if (!socket.member || !socket.mediaTarget || raw.length < 42 || raw.length > 48000) return;
+    const { room, person } = socket.member;
+    if (room.people.size !== 2 || person.socket !== socket || room.people.get(person.id) !== person) return;
+    const other = room.people.get(socket.mediaTarget)?.socket;
+    if (other?.readyState !== WebSocket.OPEN || other.mediaTarget !== person.id || other.bufferedAmount > 64000) return;
+    const now = Date.now();
+    const elapsed = now - socket.mediaAt;
+    socket.mediaAt = now;
+    socket.mediaBytes = Math.min(180000, socket.mediaBytes + elapsed * 180);
+    socket.mediaFrames = Math.min(60, socket.mediaFrames + elapsed * 0.06);
+    if (socket.mediaBytes < raw.length || socket.mediaFrames < 1) return;
+    socket.mediaBytes -= raw.length;
+    socket.mediaFrames--;
+    other.send(raw, { binary: true });
 }
 
 const server = createServer((req, res) => {
@@ -164,8 +184,12 @@ wss.on('connection', (socket, request) => {
     const deadline = setTimeout(() => socket.terminate(), 12000);
     let credits = 40;
     let start = Date.now();
+    socket.mediaAt = start;
+    socket.mediaFrames = 60;
+    socket.mediaBytes = 180000;
     socket.on('message', (raw, binary) => {
-        if (binary || socket.readyState !== WebSocket.OPEN) return;
+        if (socket.readyState !== WebSocket.OPEN) return;
+        if (binary) return forwardMedia(socket, raw);
         const now = Date.now();
         credits = Math.min(40, credits + (now - start) / 100);
         start = now;

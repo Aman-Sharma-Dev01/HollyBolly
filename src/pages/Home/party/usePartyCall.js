@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 
-const constraints = {
+export const constraints = {
     audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     video: { facingMode: 'user', width: { ideal: 480 }, height: { ideal: 360 }, frameRate: { ideal: 15 } },
 };

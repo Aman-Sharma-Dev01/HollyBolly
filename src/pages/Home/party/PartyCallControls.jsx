@@ -27,6 +27,8 @@ export function PartyCallTools({ call, friend, videoHidden, setVideoHidden, setA
         })}
         {children}
         {call.connecting && !call.error && <span role="status">Connecting call…</span>}
+        {call.stalled && <span role="status">Waiting for {call.stalled} to resume…</span>}
+        {call.enableAudio && <button type="button" onClick={call.enableAudio}>Enable call audio</button>}
         {friend && <div className={call.remote.audio || (videoHidden && call.remote.video) ? 'friend-tools' : 'hidden'}>
             <VoiceControls key={friend.id} remote={call.remote} name={friend.name} onBlocked={setAudioBlocked} />
             {videoHidden && call.remote.video && <button onClick={() => setVideoHidden(false)}>Show video</button>}

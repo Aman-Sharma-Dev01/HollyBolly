@@ -1,4 +1,5 @@
 import { createPartyCall } from './usePartyCall';
+import { createSocketCall } from './socketCall';
 
 const endpoint = import.meta.env.VITE_PARTY_SERVER_URL?.trim() ||
     (import.meta.env.DEV ? 'ws://localhost:8787/party' : '');
@@ -13,12 +14,17 @@ export function openBackendRoom(request, onState, onError, onStatus, iceServers 
         const urls = [server.urls].flat().filter(value => /^turns?:/i.test(value));
         return urls.length && server.username && server.credential ? [{ ...server, urls }] : [];
     });
-    let socket, resume, relay, call, timer, lastUpdate;
+    let socket, resume, relay, call, timer, lastUpdate, mediaRelay;
     let stopped = false;
     let retrySince = 0;
 
     function send(data) {
         if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(data));
+    }
+
+    function sendFrame(frame, voice) {
+        if (!mediaRelay || socket?.readyState !== WebSocket.OPEN) return;
+        if (socket.bufferedAmount < (voice ? 48000 : 16000)) socket.send(frame);
     }
 
     function stop(reason) {
@@ -45,7 +51,7 @@ export function openBackendRoom(request, onState, onError, onStatus, iceServers 
         if (!friend) return;
         const offerer = packet.people[0].id !== resume.id;
         try {
-            call = relayCall(friend.id, offerer, () => relay, backups, send);
+            call = relayCall(friend.id, offerer, () => relay, backups, send, mediaRelay ? sendFrame : null);
         } catch {
             onStatus('Voice and video are unavailable. Check WebRTC support and the server relay settings.');
         }
@@ -74,6 +80,8 @@ export function openBackendRoom(request, onState, onError, onStatus, iceServers 
         clearTimeout(timer);
         socket?.close();
         const ws = socket = new WebSocket(url);
+        ws.binaryType = 'arraybuffer';
+        mediaRelay = false;
         timer = setTimeout(() => ws.close(), 12000);
         ws.onopen = () => {
             if (socket !== ws || stopped) return;
@@ -82,11 +90,13 @@ export function openBackendRoom(request, onState, onError, onStatus, iceServers 
         };
         ws.onmessage = event => {
             if (socket !== ws || stopped) return;
+            if (event.data instanceof ArrayBuffer) return call?.receiveFrame(event.data);
             const packet = JSON.parse(event.data);
             if (packet.type === 'failure') return stop(packet.reason);
             if (packet.type === 'welcome') {
                 const { code, id, token } = packet;
                 relay = packet.relay;
+                mediaRelay = packet.mediaRelay === 1;
                 resume = { type: 'resume', code, id, token };
                 retrySince = 0;
                 onStatus('');
@@ -123,35 +133,80 @@ export function openBackendRoom(request, onState, onError, onStatus, iceServers 
     };
 }
 
-// The room server forwards signalling. Only TURN candidates are used for media.
-function relayCall(id, offerer, getRelay, backups, send) {
+// Try all TURN routes concurrently. If no media arrives, keep the room and
+// move just the call to the authenticated WebSocket on capable servers.
+function relayCall(id, offerer, getRelay, backups, send, sendFrame) {
     const listeners = new Set();
     let link, pc, candidates, unsubscribe, failure, away, closed;
     let attempts = 0;
-    let useBackups = !getRelay();
+    let viaSocket = false;
+    const mediaTimers = new Map();
     let allocated = false;
     const notify = () => listeners.forEach(listener => listener());
-    const signal = packet => send({ ...packet, type: 'party-call', to: id });
+    const signal = packet => {
+        if (sendFrame && ['request', 'offer'].includes(packet.action)) monitor();
+        send({ ...packet, type: 'party-call', to: id });
+    };
 
     function dispose() {
         clearTimeout(failure);
         failure = null;
+        for (const timer of mediaTimers.values()) clearTimeout(timer);
+        mediaTimers.clear();
         unsubscribe?.();
         link?.close();
         pc?.close();
     }
 
+    function switchTransport() {
+        if (closed || viaSocket || !sendFrame) return;
+        const next = createSocketCall(signal, sendFrame);
+        const tracks = link?.takeTracks() || [];
+        viaSocket = true;
+        dispose();
+        pc = null;
+        link = next;
+        unsubscribe = link.subscribe(notify);
+        link.resumed();
+        for (const track of tracks) link.toggle(track.kind, track);
+        notify();
+    }
+
+    // ICE can report connected even when a receiver has never got a packet.
+    function checkReceiver(kind, enabled) {
+        if (!sendFrame || !['audio', 'video'].includes(kind)) return;
+        clearTimeout(mediaTimers.get(kind));
+        mediaTimers.delete(kind);
+        if (!enabled) return;
+        const connection = pc;
+        const timer = setTimeout(async () => {
+            if (closed || away || pc !== connection) return;
+            if (!link.getSnapshot().remote[kind]) return switchTransport();
+            try {
+                const stats = await connection.getStats();
+                if (closed || away || connection !== pc || mediaTimers.get(kind) !== timer) return;
+                const received = [...stats.values()].some(item => item.type === 'inbound-rtp' &&
+                    (item.kind || item.mediaType) === kind &&
+                    (kind === 'video' ? (item.framesDecoded ?? item.packetsReceived) : item.packetsReceived) > 0);
+                if (!received) switchTransport();
+            } catch { /* Older browsers may not expose receiver statistics. */ }
+        }, 5500);
+        mediaTimers.set(kind, timer);
+    }
+
     function monitor(urgent = false) {
-        if (closed || away || (failure && !urgent)) return;
+        if (closed || viaSocket || away || (failure && !urgent)) return;
         clearTimeout(failure);
         failure = setTimeout(() => {
             failure = null;
-            if (closed || away || pc.connectionState === 'connected') return;
+            if (closed || viaSocket || away) return;
+            if (pc.connectionState === 'connected' && !link.getSnapshot().connecting) return;
+            if (sendFrame) return switchTransport();
             if (attempts >= 1) {
                 signal({ action: 'relay-failed' });
                 relayFailed();
             } else requestReset();
-        }, urgent ? 500 : 15000);
+        }, urgent ? 350 : sendFrame ? 5000 : 15000);
     }
 
     function relayFailed() {
@@ -174,7 +229,7 @@ function relayCall(id, offerer, getRelay, backups, send) {
         allocated = false;
         const primary = getRelay();
         const servers = primary ? [primary] : [];
-        if (useBackups || !primary) servers.push(...backups);
+        servers.push(...backups);
         const create = iceServers => new RTCPeerConnection({
             iceServers, iceTransportPolicy: 'relay', bundlePolicy: 'max-bundle',
         });
@@ -182,14 +237,16 @@ function relayCall(id, offerer, getRelay, backups, send) {
             pc = create(servers);
         } catch (error) {
             if (!primary || !backups.length) throw error;
-            useBackups = true;
             pc = create(backups);
         }
         const connection = pc;
         candidates = [];
         link = createPartyCall({ peerConnection: pc, waitForMedia: true, get open() { return !closed; }, send: signal }, offerer, true);
         link.setActive(true);
-        unsubscribe = link.subscribe(notify);
+        unsubscribe = link.subscribe(() => {
+            if (link.getSnapshot().connecting) monitor();
+            notify();
+        });
         connection.onicecandidate = ({ candidate }) => {
             if (closed || pc !== connection) return;
             if (candidate?.candidate) {
@@ -209,6 +266,7 @@ function relayCall(id, offerer, getRelay, backups, send) {
             attempts = 0;
             clearTimeout(failure);
             failure = null;
+            if (link.getSnapshot().connecting) monitor();
         };
         notify();
     }
@@ -218,7 +276,6 @@ function relayCall(id, offerer, getRelay, backups, send) {
         attempts++;
         if (inform) signal({ action: 'reset' });
         // Keep the already authorised devices, but replace the failed ICE path.
-        useBackups = true;
         const tracks = link.takeTracks();
         try {
             setup();
@@ -233,6 +290,9 @@ function relayCall(id, offerer, getRelay, backups, send) {
     }
 
     function resumed() {
+        if (viaSocket) return link.resumed();
+        if (sendFrame && (pc.connectionState !== 'new' || pc.signalingState !== 'stable') &&
+            pc.connectionState !== 'connected') return monitor();
         if (attempts && pc.connectionState !== 'connected') {
             monitor();
             return;
@@ -245,12 +305,17 @@ function relayCall(id, offerer, getRelay, backups, send) {
         }
     }
 
-    setup();
+    try { setup(); }
+    catch (error) {
+        if (!sendFrame) throw error;
+        switchTransport();
+    }
     return {
         id, toggle: kind => link.toggle(kind), dismiss: () => link.dismiss(),
         subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
         getSnapshot: () => link.getSnapshot(),
         close() { closed = true; dispose(); listeners.clear(); },
+        receiveFrame(frame) { if (viaSocket) link.receiveFrame(frame); },
         resumed,
         refresh(isAway) {
             const returned = away && !isAway;
@@ -258,6 +323,9 @@ function relayCall(id, offerer, getRelay, backups, send) {
             if (returned) resumed();
         },
         receive(packet) {
+            if (packet.action === 'socket-call' && sendFrame) switchTransport();
+            if (viaSocket) return link.receive(packet);
+            if (packet.action === 'device') checkReceiver(packet.kind, packet.enabled);
             if (packet.action === 'relay-failed') return relayFailed();
             if (packet.action === 'request-reset' && offerer) return reset(true);
             if (packet.action === 'reset' && !offerer) return reset(false);

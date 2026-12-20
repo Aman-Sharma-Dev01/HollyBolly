@@ -157,7 +157,7 @@ export default function Party() {
                                 ))}
                             </div>
                             <p>{loadMovie ? 'Create a room, then choose a video. Your file stays on your device.'
-                                : backend ? 'The server manages the room. Calls use TURN and may use shared backup relays. Only the host needs a password.'
+                                : backend ? 'The server manages the room. Calls use TURN relays or an encrypted backup through the party server. Only the host needs a password.'
                                 : 'Connect directly with friends. No private server needed.'}</p>
                             {initial && backend && !join.trim() && (
                                 <input name="password" type="password" required maxLength={256} autoComplete="current-password"

@@ -1,12 +1,16 @@
 # Optional Watch Party server
 
-Normal parties work without this folder, credentials or a server URL. The Backend option uses one long-running Node process for room state, chat, playback and call signalling. Both browsers use relay-only WebRTC for two-person calls. Each browser continues to fetch its own movie from the selected embed. Movie traffic never passes through this server.
+Normal parties work without this folder, credentials or a server URL. The Backend option uses one long-running Node process for room state, chat, playback and call signalling. Two-person calls try relay-only WebRTC first. If it fails, the server can forward encrypted audio and camera frames over the existing party WebSocket. Each browser continues to fetch its own movie from the selected embed. Movie traffic never passes through this server.
 
 ## Render or another Node-only deployment
 
 Set `HOST_PASSWORD`, `FRONTEND_ORIGINS` and `BIND_ADDRESS=0.0.0.0`. Set the frontend's `VITE_PARTY_SERVER_URL` to the WebSocket URL ending in `/party`. The Node process does not run a TURN service. Use a dedicated relay's actual `TURN_URLS` and matching `TURN_SECRET` or omit **both** on the server. Update both browsers to the new frontend before removing existing TURN settings.
 
-The browser tries the server's TURN configuration first. If that fails, it retries with the backup TURN servers available to Normal mode, including public relays. Without a dedicated configuration it uses these immediately. A relay can see connection addresses and traffic volume. Media stays encrypted. Shared relay availability and capacity vary. For reliable calls, configure a dedicated service with shared-secret authentication and a TURN-over-TLS listener on TCP 443 for restrictive networks.
+The browser tries the configured TURN service and the shared relays available to Normal mode concurrently. A relay can see connection addresses and traffic volume. Shared relay availability and capacity vary. For better call quality, use a dedicated TURN service with shared-secret authentication and a TURN-over-TLS listener on TCP 443 for restrictive networks.
+
+Deploy the updated Node server first and rebuild the frontend with the updated dependency lockfile. Both participants must refresh before joining. No extra environment variables or ports are needed for backup calls. If call setup stalls or incoming media is missing after about five seconds, both browsers can switch to the party WebSocket. The backup uses 16 kHz mono voice and 320 × 240 camera frames at up to 10 frames per second. It consumes hosting bandwidth. The server drops excess frames to limit backlog. Browsers that block audio playback may require a tap on **Enable call audio** or **Tap to hear**.
+
+The browsers encrypt backup frames with [TweetNaCl box](https://github.com/dchest/tweetnacl-js#public-key-authenticated-encryption-box) using temporary keys exchanged through the room signalling server. Participants rely on that server to deliver the correct public keys. The server forwards frames only between the two current room sockets after both select each other. Leaving the room or adding a third participant ends the call.
 
 ## Deploy on a Linux server
 
@@ -23,7 +27,7 @@ The server is independent of the frontend build. Do not put a persistent WebSock
 
 ## Local development or existing relay
 
-Use Node 22.9+ and a TURN service configured for shared-secret REST authentication. Set `HOST_PASSWORD`, `TURN_SECRET`, `TURN_URLS` and `FRONTEND_ORIGINS` in this folder's `.env`. The secret must match your relay. Run `npm ci` then `npm start` here. The default address is `127.0.0.1:8787`. The frontend development build defaults to `ws://localhost:8787/party` on the same machine. Use a public WSS endpoint for remote devices. Set `TRUST_PROXY=1` only behind a trusted reverse proxy that sets the forwarded client address.
+Use Node 22.9+ and set `HOST_PASSWORD` and `FRONTEND_ORIGINS` in this folder's `.env`. For a dedicated TURN service, also set `TURN_SECRET` and `TURN_URLS`. The secret must match your relay. Run `npm ci` then `npm start` here. The default address is `127.0.0.1:8787`. The frontend development build defaults to `ws://localhost:8787/party` on the same machine. Use a public WSS endpoint for remote devices. Set `TRUST_PROXY=1` only behind a trusted reverse proxy that sets the forwarded client address.
 
 ## Using a party
 

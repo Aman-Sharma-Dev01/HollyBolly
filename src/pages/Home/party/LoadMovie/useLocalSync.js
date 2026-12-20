@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { deadline, localPosition } from './localRoom';
 import { loadProgress, saveProgress } from './movieMatching';
-import { alternateAudio } from './alternateAudio';
 
 export default function useLocalSync(state, me, dispatch, reconnecting) {
     const video = useRef(null);
@@ -85,16 +84,24 @@ export default function useLocalSync(state, me, dispatch, reconnecting) {
             if (!unlocked && !starting) setPhase('unlock');
         }
 
-        function changeAudio(blob, fallback) {
+        function changeAudio(startTrack, fallback) {
             if (disposed || !element.readyState) return false;
             alternate?.dispose();
             alternate = null;
             setAudioError('');
-            if (blob) alternate = alternateAudio(element, blob, () => {
+            const failed = reason => {
                 alternate = null;
-                setAudioError('This track could not play in sync. Restored the original audio.');
+                setAudioError((reason || 'This track could not play in sync.') + ' Restored the original audio.');
                 fallback();
-            });
+            };
+            if (startTrack) {
+                try {
+                    alternate = startTrack(element, failed);
+                } catch {
+                    failed('Could not start the audio player on this device.');
+                    return false;
+                }
+            }
             return true;
         }
 
@@ -283,6 +290,6 @@ export default function useLocalSync(state, me, dispatch, reconnecting) {
             if (control.current) control.current.setMuted(value);
             else video.current.muted = value;
         },
-        changeAudio: (blob, fallback) => control.current?.changeAudio(blob, fallback),
+        changeAudio: (startTrack, fallback) => control.current?.changeAudio(startTrack, fallback),
         unlock: () => control.current?.unlock(), resync: () => control.current?.align() };
 }
